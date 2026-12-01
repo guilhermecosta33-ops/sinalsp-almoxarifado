@@ -21,7 +21,7 @@ import { initializeApp }                          from "https://www.gstatic.com/
 import { getFirestore, collection, doc,
          onSnapshot, setDoc, addDoc, deleteDoc,
          updateDoc, getDocs, query, orderBy,
-         serverTimestamp }                        from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+         serverTimestamp, Timestamp }             from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 const FIREBASE_CONFIG = {
   apiKey:            "AIzaSyBZkhP4P72Eno-XLZbD4c3e4eUguhDaBAc",
@@ -105,6 +105,37 @@ window.DB = {
   },
   saveCats: async (list) => {
     await setDoc(doc(db, 'alm_cats', 'config'), { list });
+  },
+  // ── BACKUP ──
+  exportAll: async () => {
+    const names = ['alm_tools','alm_history','alm_emps','alm_cats','alm_insumos','alm_ihistory','alm_icats'];
+    const ser = v => {
+      if (v && typeof v.toMillis === 'function') return { __ts: v.toMillis() };
+      if (Array.isArray(v)) return v.map(ser);
+      if (v && typeof v === 'object') { const o = {}; for (const k in v) o[k] = ser(v[k]); return o; }
+      return v;
+    };
+    const out = { app:'almoxarifado-sinalsp', version:1, exportedAt:new Date().toISOString(), cols:{} };
+    for (const n of names) {
+      const snap = await getDocs(collection(db, n));
+      out.cols[n] = snap.docs.map(d => ({ id:d.id, data:ser(d.data()) }));
+    }
+    return out;
+  },
+  importAll: async (obj) => {
+    if (!obj || obj.app !== 'almoxarifado-sinalsp' || !obj.cols) throw new Error('Arquivo inválido');
+    const des = v => {
+      if (v && typeof v === 'object' && '__ts' in v && Object.keys(v).length === 1) return Timestamp.fromMillis(v.__ts);
+      if (Array.isArray(v)) return v.map(des);
+      if (v && typeof v === 'object') { const o = {}; for (const k in v) o[k] = des(v[k]); return o; }
+      return v;
+    };
+    const chunk = async (arr, fn) => { for (let i=0;i<arr.length;i+=20) await Promise.all(arr.slice(i,i+20).map(fn)); };
+    for (const n of Object.keys(obj.cols)) {
+      const old = await getDocs(collection(db, n));
+      await chunk(old.docs, d => deleteDoc(d.ref));
+      await chunk(obj.cols[n], r => setDoc(doc(db, n, String(r.id)), des(r.data)));
+    }
   },
 };
 
@@ -592,6 +623,16 @@ window.showLoadingOverlay = showLoadingOverlay;
       <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="openAddEmp()">+ Novo</button>
     </div>
     <div class="emp-list" id="adminEmpList"></div>
+    <div class="divider"></div>
+
+    <!-- Backup -->
+    <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">BACKUP</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:14px;line-height:1.5">BAIXE UMA CÓPIA DE TODOS OS DADOS (FERRAMENTAS, INSUMOS, FUNCIONÁRIOS, CATEGORIAS E HISTÓRICOS) OU RESTAURE A PARTIR DE UM ARQUIVO.</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <button class="btn btn-ghost" id="btnExport" style="flex:1;min-width:160px" onclick="exportBackup()">⬇ EXPORTAR BACKUP</button>
+      <button class="btn btn-ghost" style="flex:1;min-width:160px" onclick="document.getElementById('backupFile').click()">⬆ RESTAURAR BACKUP</button>
+      <input type="file" id="backupFile" accept=".json,application/json" style="display:none" onchange="importBackupFile(this)">
+    </div>
     <div class="divider"></div>
 
     <!-- Histórico -->
@@ -1374,6 +1415,40 @@ function exportCSV(){
   const csv=rows.map(r=>r.map(c=>`"${c}"`).join(',')).join('\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8;'}));
   a.download='almoxarifado_'+new Date().toISOString().slice(0,10)+'.csv';a.click();showToast('📥 CSV exportado!');
+}
+
+
+// ── BACKUP ──
+async function exportBackup(){
+  const b=document.getElementById('btnExport');
+  try{
+    b.disabled=true;b.textContent='GERANDO...';
+    const data=await DB.exportAll();
+    const blob=new Blob([JSON.stringify(data)],{type:'application/json'});
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download='backup_almoxarifado_'+new Date().toISOString().slice(0,10)+'.json';
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+    showToast('✅ BACKUP BAIXADO');
+  }catch(e){console.error(e);showToast('❌ ERRO AO GERAR BACKUP');}
+  b.disabled=false;b.textContent='⬇ EXPORTAR BACKUP';
+}
+function importBackupFile(input){
+  const f=input.files[0];input.value='';
+  if(!f)return;
+  const r=new FileReader();
+  r.onload=()=>{
+    let obj;
+    try{obj=JSON.parse(r.result);if(obj.app!=='almoxarifado-sinalsp'||!obj.cols)throw 0;}
+    catch(e){showToast('❌ ARQUIVO INVÁLIDO');return;}
+    const n=Object.values(obj.cols).reduce((t,a)=>t+a.length,0);
+    showConfirm('⬆','Restaurar backup?','Todos os dados atuais serão SUBSTITUÍDOS pelos do arquivo ('+n+' registros).',async()=>{
+      try{showToast('⏳ RESTAURANDO...');await DB.importAll(obj);showToast('✅ BACKUP RESTAURADO');}
+      catch(e){console.error(e);showToast('❌ ERRO AO RESTAURAR');}
+    });
+  };
+  r.readAsText(f);
 }
 
 function clearHistory(){
