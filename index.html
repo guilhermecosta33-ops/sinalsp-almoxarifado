@@ -22,6 +22,8 @@ import { getFirestore, collection, doc,
          onSnapshot, setDoc, addDoc, deleteDoc,
          updateDoc, getDocs, query, orderBy,
          serverTimestamp, Timestamp }             from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword,
+         signOut, setPersistence, inMemoryPersistence } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
 const FIREBASE_CONFIG = {
   apiKey:           "AIzaSyBnTa2alIuMRr-p_Nz0dhDgbWiOxi_PWNo",
@@ -35,6 +37,38 @@ const FIREBASE_CONFIG = {
 
 const app = initializeApp(FIREBASE_CONFIG);
 const db  = getFirestore(app);
+
+// ── LOGIN ──
+// Contas com acesso ao Admin (e-mails criados no Firebase > Authentication > Usuários)
+const ADMIN_EMAILS = ['guilherme33@sinalsp.com.br'];
+const auth = getAuth(app);
+// App secundário: só confere a senha do Admin, sem trocar o login do aparelho
+const adminCheckAuth = getAuth(initializeApp(FIREBASE_CONFIG, 'adminCheck'));
+setPersistence(adminCheckAuth, inMemoryPersistence);
+
+const isAdminEmail = e => ADMIN_EMAILS.map(x => x.toLowerCase()).includes(String(e || '').toLowerCase());
+window.isAdminUser = () => isAdminEmail(auth.currentUser && auth.currentUser.email);
+window.currentUserEmail = () => (auth.currentUser && auth.currentUser.email) || '';
+
+const authErrorMsg = err => {
+  const c = (err && err.code) || '';
+  if (c.includes('invalid-credential') || c.includes('wrong-password') || c.includes('user-not-found') || c.includes('invalid-email')) return 'E-mail ou senha incorretos.';
+  if (c.includes('too-many-requests')) return 'Muitas tentativas. Aguarde alguns minutos.';
+  if (c.includes('network')) return 'Sem conexão com a internet.';
+  return 'Não foi possível entrar. Tente novamente.';
+};
+
+window.doLogin = async (email, pass) => {
+  try { await signInWithEmailAndPassword(auth, email.trim(), pass); return null; }
+  catch (e) { return authErrorMsg(e); }
+};
+window.doLogout = async () => { await signOut(auth); location.reload(); };
+// Confere a senha do Admin sem deslogar o aparelho
+window.verifyAdmin = async (email, pass) => {
+  if (!isAdminEmail(email.trim())) return 'Este usuário não tem acesso ao Admin.';
+  try { await signInWithEmailAndPassword(adminCheckAuth, email.trim(), pass); await signOut(adminCheckAuth); return null; }
+  catch (e) { return authErrorMsg(e); }
+};
 
 // ── Coleções ──
 const toolsCol    = collection(db, 'alm_tools');
@@ -205,8 +239,21 @@ async function seedIfEmpty() {
   }
 }
 
-// Aguarda DOM pronto, então inicia
-document.addEventListener('DOMContentLoaded', async () => {
+// Inicia somente depois do login
+let appStarted = false;
+function showLoginScreen(show) {
+  const el = document.getElementById('loginScreen');
+  if (el) el.style.display = show ? 'flex' : 'none';
+}
+document.addEventListener('DOMContentLoaded', () => {
+  onAuthStateChanged(auth, user => {
+    if (!user) { showLoadingOverlay(false); showLoginScreen(true); return; }
+    showLoginScreen(false);
+    if (!appStarted) { appStarted = true; startApp(); }
+  });
+});
+
+async function startApp() {
   showLoadingOverlay(true);
   try {
     await seedIfEmpty();
@@ -220,7 +267,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     console.error('Firebase init error:', e);
     showLoadingOverlay(false, 'Erro ao conectar ao Firebase. Verifique a configuração.');
   }
-});
+}
 
 function showLoadingOverlay(show, msg) {
   const el = document.getElementById('loadingOverlay');
@@ -276,6 +323,15 @@ window.showLoadingOverlay = showLoadingOverlay;
   }
   @keyframes spin { to { transform:rotate(360deg); } }
   .load-msg { font-size:13px; color:var(--muted); letter-spacing:.1em; }
+
+  /* LOGIN */
+  #loginScreen {
+    position:fixed; inset:0; z-index:2500; background:var(--bg);
+    display:none; align-items:center; justify-content:center; padding:24px;
+  }
+  .login-box { width:100%; max-width:380px; }
+  .login-box input, #adminLoginOverlay input { text-transform:none !important; }
+  .login-error { color:var(--red); font-size:13px; text-align:center; margin-top:12px; min-height:18px; }
 
   /* LOCK SCREEN */
   #lockScreen {
@@ -457,6 +513,18 @@ window.showLoadingOverlay = showLoadingOverlay;
   <div class="load-msg">Conectando...</div>
 </div>
 
+<!-- LOGIN -->
+<div id="loginScreen">
+  <form class="login-box" onsubmit="submitLogin(event)">
+    <div class="tenor" style="font-size:22px;text-align:center;margin-bottom:6px">ALMOXARIFADO</div>
+    <div style="font-size:12px;color:var(--muted);text-align:center;margin-bottom:28px">SINAL SP · ACESSO DO APARELHO</div>
+    <div class="form-group"><label>E-mail</label><input type="email" id="loginEmail" autocomplete="username" required></div>
+    <div class="form-group"><label>Senha</label><input type="password" id="loginPass" autocomplete="current-password" required></div>
+    <button class="btn btn-primary" type="submit" id="btnLogin">ENTRAR</button>
+    <div class="login-error" id="loginError"></div>
+  </form>
+</div>
+
 <!-- LOCK SCREEN -->
 <div id="lockScreen" style="display:none">
 
@@ -623,6 +691,12 @@ window.showLoadingOverlay = showLoadingOverlay;
       <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="openAddEmp()">+ Novo</button>
     </div>
     <div class="emp-list" id="adminEmpList"></div>
+    <div class="divider"></div>
+
+    <!-- Sessão do aparelho -->
+    <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">APARELHO</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:14px;line-height:1.5">CONECTADO COMO <span id="sessionEmail" style="text-transform:none"></span></div>
+    <button class="btn btn-ghost" style="margin-bottom:8px" onclick="confirmLogout()">🔒 DESCONECTAR ESTE APARELHO</button>
     <div class="divider"></div>
 
     <!-- Backup -->
@@ -822,22 +896,18 @@ window.showLoadingOverlay = showLoadingOverlay;
   </div>
 </div>
 
-<!-- MODAL: PIN -->
-<div class="overlay" id="pinOverlay">
+<!-- MODAL: ACESSO ADMIN -->
+<div class="overlay" id="adminLoginOverlay">
   <div class="modal">
     <div class="modal-handle"></div>
     <div class="modal-title">Acesso Administrativo</div>
-    <div style="font-size:13px;color:var(--muted);margin-bottom:22px">Digite o PIN para continuar</div>
-    <div class="pin-display" id="pinDisplay">_ _ _ _</div>
-    <div class="pin-pad">
-      <div class="pin-key" onclick="pinKey('1')">1</div><div class="pin-key" onclick="pinKey('2')">2</div><div class="pin-key" onclick="pinKey('3')">3</div>
-      <div class="pin-key" onclick="pinKey('4')">4</div><div class="pin-key" onclick="pinKey('5')">5</div><div class="pin-key" onclick="pinKey('6')">6</div>
-      <div class="pin-key" onclick="pinKey('7')">7</div><div class="pin-key" onclick="pinKey('8')">8</div><div class="pin-key" onclick="pinKey('9')">9</div>
-      <div class="pin-key" onclick="pinKey('DEL')" style="font-size:18px">⌫</div>
-      <div class="pin-key" onclick="pinKey('0')">0</div>
-      <div class="pin-key" onclick="closeModal()" style="font-size:14px;font-family:'DM Sans'">✕</div>
-    </div>
-    <div id="pinError" style="color:var(--red);text-align:center;font-size:13px;margin-top:16px;display:none">PIN incorreto. Tente novamente.</div>
+    <form onsubmit="submitAdminLogin(event)">
+      <div class="form-group"><label>E-mail do admin</label><input type="email" id="adminEmail" autocomplete="username" required></div>
+      <div class="form-group"><label>Senha</label><input type="password" id="adminPass" autocomplete="current-password" required></div>
+      <button class="btn btn-primary" type="submit" id="btnAdminLogin">ENTRAR NO ADMIN</button>
+      <button class="btn btn-ghost" type="button" onclick="closeModal()">Cancelar</button>
+      <div class="login-error" id="adminLoginError"></div>
+    </form>
   </div>
 </div>
 
@@ -906,7 +976,6 @@ window.showLoadingOverlay = showLoadingOverlay;
 
 <script>
 // ── CONFIG ────────────────────────────────────────────────────────
-const ADMIN_PIN = '1234'; // Altere aqui
 
 // ── CALLMEBOT ─────────────────────────────────────────────────────
 const CALLMEBOT_PHONE  = '5511975004037';
@@ -916,7 +985,6 @@ const CALLMEBOT_APIKEY = '8992952';
 let currentFilter   = 'all';
 let currentHFilter  = 'all';
 let currentToolId   = null;
-let pinBuffer       = '';
 let editingToolId   = null;
 let editingEmpId    = null;
 let currentDest     = 'Obra';
@@ -1010,6 +1078,8 @@ function showTab(tab) {
   const tabsBar = document.querySelector('.tabs');
   if (tab === 'admin') {
     if (tabsBar) tabsBar.style.display = 'none';
+    const se = document.getElementById('sessionEmail');
+    if (se && window.currentUserEmail) se.textContent = window.currentUserEmail();
   } else {
     if (tabsBar) tabsBar.style.display = 'flex';
     // Only show the active module tab
@@ -1396,17 +1466,37 @@ function deleteEmp(id){
   });
 }
 
-// ── PIN ───────────────────────────────────────────────────────────
-function openAdminPin(){pinBuffer='';updatePinDisplay();document.getElementById('pinError').style.display='none';document.getElementById('pinOverlay').classList.add('open');}
-function pinKey(k){
-  if(k==='DEL'){pinBuffer=pinBuffer.slice(0,-1);}else if(pinBuffer.length<4){pinBuffer+=k;}
-  updatePinDisplay();
-  if(pinBuffer.length===4){
-    if(pinBuffer===ADMIN_PIN){closeModal();showTab('admin');}
-    else{document.getElementById('pinError').style.display='block';setTimeout(()=>{pinBuffer='';updatePinDisplay();document.getElementById('pinError').style.display='none';},1200);}
-  }
+// ── LOGIN / ADMIN ─────────────────────────────────────────────────
+async function submitLogin(ev) {
+  ev.preventDefault();
+  const btn = document.getElementById('btnLogin'), err = document.getElementById('loginError');
+  btn.disabled = true; btn.textContent = 'ENTRANDO...'; err.textContent = '';
+  const msg = await window.doLogin(document.getElementById('loginEmail').value, document.getElementById('loginPass').value);
+  btn.disabled = false; btn.textContent = 'ENTRAR';
+  if (msg) err.textContent = msg; else document.getElementById('loginPass').value = '';
 }
-function updatePinDisplay(){document.getElementById('pinDisplay').textContent=pinBuffer.padEnd(4,'_').split('').join(' ');}
+function openAdminPin() {
+  // No computador do próprio admin, entra direto
+  if (window.isAdminUser && window.isAdminUser()) { showTab('admin'); return; }
+  document.getElementById('adminEmail').value = '';
+  document.getElementById('adminPass').value = '';
+  document.getElementById('adminLoginError').textContent = '';
+  document.getElementById('adminLoginOverlay').classList.add('open');
+  setTimeout(() => document.getElementById('adminEmail').focus(), 100);
+}
+async function submitAdminLogin(ev) {
+  ev.preventDefault();
+  const btn = document.getElementById('btnAdminLogin'), err = document.getElementById('adminLoginError');
+  btn.disabled = true; btn.textContent = 'VERIFICANDO...'; err.textContent = '';
+  const msg = await window.verifyAdmin(document.getElementById('adminEmail').value, document.getElementById('adminPass').value);
+  btn.disabled = false; btn.textContent = 'ENTRAR NO ADMIN';
+  document.getElementById('adminPass').value = '';
+  if (msg) { err.textContent = msg; return; }
+  closeModal(); showTab('admin');
+}
+function confirmLogout() {
+  showConfirm('🔒', 'Desconectar este aparelho?', 'Vai ser preciso digitar o e-mail e a senha do aparelho de novo para usar o sistema.', () => window.doLogout());
+}
 
 // ── EXPORT ────────────────────────────────────────────────────────
 function exportCSV(){
