@@ -23,7 +23,7 @@ import { getFirestore, collection, doc,
          updateDoc, getDocs, query, orderBy,
          serverTimestamp, Timestamp, runTransaction, limit }             from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword,
-         signOut, setPersistence, inMemoryPersistence } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+         signOut, setPersistence, inMemoryPersistence, createUserWithEmailAndPassword, updatePassword } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
 const FIREBASE_CONFIG = {
   apiKey:           "AIzaSyBnTa2alIuMRr-p_Nz0dhDgbWiOxi_PWNo",
@@ -38,17 +38,20 @@ const FIREBASE_CONFIG = {
 const app = initializeApp(FIREBASE_CONFIG);
 const db  = getFirestore(app);
 
-// ── LOGIN ──
-// Contas com acesso ao Admin (e-mails criados no Firebase > Authentication > Usuários)
-const ADMIN_EMAILS = ['guilherme33@sinalsp.com.br'];
+// ── LOGIN E PERFIS ──
+// Cada pessoa tem o próprio login. O perfil fica em alm_usuarios/{email}: admin | almoxarifado | projetista.
+// O admin principal abaixo é garantido também nas regras do banco (não perde o acesso).
+const ADMIN_PRINCIPAL = 'guilherme33@sinalsp.com.br';
 const auth = getAuth(app);
-// App secundário: só confere a senha do Admin, sem trocar o login do aparelho
-const adminCheckAuth = getAuth(initializeApp(FIREBASE_CONFIG, 'adminCheck'));
-setPersistence(adminCheckAuth, inMemoryPersistence);
+// App secundário: cria contas de funcionários sem desconectar o admin
+const userCreateAuth = getAuth(initializeApp(FIREBASE_CONFIG, 'userCreate'));
+setPersistence(userCreateAuth, inMemoryPersistence);
 
-const isAdminEmail = e => ADMIN_EMAILS.map(x => x.toLowerCase()).includes(String(e || '').toLowerCase());
-window.isAdminUser = () => isAdminEmail(auth.currentUser && auth.currentUser.email);
-window.currentUserEmail = () => (auth.currentUser && auth.currentUser.email) || '';
+window.USER = null;   // { email, nome, perfil, ativo }
+const emailAtual = () => ((auth.currentUser && auth.currentUser.email) || '').toLowerCase();
+window.isAdminUser = () => !!(window.USER && window.USER.perfil === 'admin');
+window.currentUserEmail = emailAtual;
+window.currentUserNome = () => (window.USER && window.USER.nome) || emailAtual();
 
 const authErrorMsg = err => {
   const c = (err && err.code) || '';
@@ -63,11 +66,28 @@ window.doLogin = async (email, pass) => {
   catch (e) { return authErrorMsg(e); }
 };
 window.doLogout = async () => { await signOut(auth); location.reload(); };
-// Confere a senha do Admin sem deslogar o aparelho
-window.verifyAdmin = async (email, pass) => {
-  if (!isAdminEmail(email.trim())) return 'Este usuário não tem acesso ao Admin.';
-  try { await signInWithEmailAndPassword(adminCheckAuth, email.trim(), pass); await signOut(adminCheckAuth); return null; }
-  catch (e) { return authErrorMsg(e); }
+window.verifyAdmin = async () => 'Use o login de administrador.';
+
+// Usuários (só o admin usa)
+const msgConta = e => { const c = (e && e.code) || '';
+  if (c.includes('weak-password')) return 'A senha precisa ter pelo menos 6 caracteres.';
+  if (c.includes('invalid-email')) return 'E-mail inválido.';
+  if (c.includes('network')) return 'Sem conexão com a internet.';
+  return 'Não foi possível criar a conta (' + c + ').'; };
+window.criarUsuario = async (nome, email, senha, perfil) => {
+  email = email.trim().toLowerCase(); let jaExistia = false;
+  try { await createUserWithEmailAndPassword(userCreateAuth, email, senha); await signOut(userCreateAuth); }
+  catch (e) { if (String(e && e.code).includes('email-already-in-use')) jaExistia = true; else return { erro: msgConta(e) }; }
+  await setDoc(doc(db, 'alm_usuarios', email), { email, nome, perfil, ativo: true, criadoEm: new Date().toISOString(), criadoPor: emailAtual() });
+  return { jaExistia };
+};
+window.atualizarUsuario = async (email, campos) => { await updateDoc(doc(db, 'alm_usuarios', email), campos); };
+window.trocarMinhaSenha = async (nova) => {
+  try { await updatePassword(auth.currentUser, nova); return null; }
+  catch (e) { const c = (e && e.code) || '';
+    if (c.includes('requires-recent-login')) return 'Por segurança, saia, entre de novo e troque a senha em seguida.';
+    if (c.includes('weak-password')) return 'A senha precisa ter pelo menos 6 caracteres.';
+    return 'Não foi possível trocar a senha.'; }
 };
 
 // ── Coleções ──
@@ -97,7 +117,7 @@ window.DB = {
     await deleteDoc(doc(db, 'alm_tools', String(id)));
   },
   addHistory: async (entry) => {
-    await addDoc(historyCol, { ...entry, _ts: serverTimestamp() });
+    await addDoc(historyCol, { ...entry, registradoPor: window.currentUserNome(), conta: emailAtual(), _ts: serverTimestamp() });
   },
   saveEmp: async (emp) => {
     const { id, ...data } = emp;
@@ -111,7 +131,7 @@ window.DB = {
   },
   // ── BACKUP ──
   exportAll: async () => {
-    const names = ['alm_tools','alm_history','alm_emps','alm_cats','alm_itens','alm_movs','alm_obras','alm_demandas','alm_config'];
+    const names = ['alm_tools','alm_history','alm_emps','alm_cats','alm_itens','alm_movs','alm_obras','alm_demandas','alm_config','alm_importacoes','alm_usuarios'];
     const ser = v => {
       if (v && typeof v.toMillis === 'function') return { __ts: v.toMillis() };
       if (Array.isArray(v)) return v.map(ser);
@@ -150,9 +170,9 @@ const itensCol    = collection(db, 'alm_itens');
 const movsCol     = collection(db, 'alm_movs');
 const obrasCol    = collection(db, 'alm_obras');
 const demandasCol = collection(db, 'alm_demandas');
-window._itens = []; window._movs = []; window._obras = []; window._demandas = [];
+window._itens = []; window._movs = []; window._obras = []; window._demandas = []; window._importacoes = []; window._usuarios = [];
 
-const quem = () => (auth.currentUser && auth.currentUser.email) || '';
+const quem = () => window.currentUserNome();
 
 window.EST = {
   itens:    () => window._itens,
@@ -177,11 +197,11 @@ window.EST = {
         descricao: dados.descricao, unidade: dados.unidade,
         maximo: Number(dados.maximo) || 0, refs: dados.refs || [],
         endereco: dados.endereco || '', minimo: Number(dados.minimo) || 0,
-        saldo: contagem, ativo: true, minimoDefinido: true, criadoEm: agora, criadoPor: responsavel || quem(), conta: quem()
+        saldo: contagem, ativo: true, minimoDefinido: true, criadoEm: agora, criadoPor: responsavel || quem(), conta: emailAtual()
       });
       tx.set(doc(movsCol), {
         tipo: 'contagem_inicial', itemId: codigo, descricao: dados.descricao, unidade: dados.unidade,
-        qtd: contagem, saldoApos: contagem, por: responsavel || quem(), conta: quem(), em: agora,
+        qtd: contagem, saldoApos: contagem, por: responsavel || quem(), conta: emailAtual(), em: agora,
         obs: dados.origem || ''
       });
       return codigo;
@@ -221,14 +241,20 @@ window.EST = {
       tx.set(doc(movsCol), {
         tipo, itemId: codigo, descricao: it.descricao, unidade: it.unidade,
         qtd: tipo === 'ajuste' ? (novo - it.saldo) : qtd, saldoAntes: it.saldo, saldoApos: novo,
-        por: (info && info.por) || quem(), conta: quem(), em: agora,
+        por: (info && info.por) || quem(), conta: emailAtual(), em: agora,
         obraId: (info && info.obraId) || null, obraNome: (info && info.obraNome) || null,
         motivo: (info && info.motivo) || '', obs: (info && info.obs) || '',
-        pedidoBaixado
+        retiradoPor: (info && info.retiradoPor) || null, pedidoBaixado
       });
       return novo;
     });
   },
+
+  importacoes: () => window._importacoes,
+  usuarios: () => window._usuarios,
+  // Importação do projetista com item novo: fica aguardando o admin
+  salvarImportacaoPendente: async (obj) => { await setDoc(doc(db, 'alm_importacoes', obj.id), JSON.parse(JSON.stringify(obj))); },
+  removerImportacaoPendente: async (id) => { await deleteDoc(doc(db, 'alm_importacoes', id)); },
 
   // Separação: grava o que já foi separado e a situação da demanda
   atualizarDemanda: async (obraId, campos) => { await updateDoc(doc(db, 'alm_demandas', obraId), campos); },
@@ -244,7 +270,32 @@ window.EST = {
   },
 };
 
+// Subcategorias controladas por categoria (alm_config/subcats)
+window._subcats = null;
+window.EST.subcats = () => window._subcats;
+window._mapa = { estantes: [] };
+window.EST.mapa = () => window._mapa;
+window.EST.salvarMapa = async (mapa) => { await setDoc(doc(db, 'alm_config', 'mapa'), mapa); };
+window.EST.salvarSubcats = async (mapa) => { await setDoc(doc(db, 'alm_config', 'subcats'), mapa); };
+
 function startEstoqueListeners() {
+  onSnapshot(collection(db, 'alm_importacoes'), snap => {
+    window._importacoes = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (typeof renderEstoque === 'function') renderEstoque();
+  });
+  onSnapshot(collection(db, 'alm_usuarios'), snap => {
+    window._usuarios = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (typeof renderUsuarios === 'function') renderUsuarios();
+  }, () => {});
+  onSnapshot(doc(db, 'alm_config', 'mapa'), snap => {
+    window._mapa = snap.exists() ? snap.data() : { estantes: [] };
+    if (typeof renderEstoque === 'function') renderEstoque();
+    if (typeof renderMapa === 'function') renderMapa();
+  });
+  onSnapshot(doc(db, 'alm_config', 'subcats'), snap => {
+    window._subcats = snap.exists() ? snap.data() : null;
+    if (typeof renderEstoque === 'function') renderEstoque();
+  });
   onSnapshot(itensCol, snap => {
     window._itens = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     if (typeof renderEstoque === 'function') renderEstoque();
@@ -314,6 +365,14 @@ async function seedIfEmpty() {
 
 // Inicia somente depois do login
 let appStarted = false;
+function mostrarSemAcesso(msg) {
+  showLoadingOverlay(false);
+  document.getElementById('app').classList.remove('on');
+  const el = document.getElementById('loginScreen'); el.style.display = 'flex';
+  el.innerHTML = '<div class="login-box" style="text-align:center"><div class="tenor" style="font-size:22px;margin-bottom:12px">ALMOXARIFADO</div>' +
+    '<div style="color:var(--text2);margin-bottom:6px">' + msg + '</div><div style="color:var(--muted);font-size:13px;margin-bottom:22px">Peça ao administrador para liberar o seu acesso. (' + emailAtual() + ')</div>' +
+    '<button class="btn btn-primary" onclick="doLogout()">Sair e entrar com outro usuário</button></div>';
+}
 function showLoginScreen(show) {
   const el = document.getElementById('loginScreen');
   if (el) el.style.display = show ? 'flex' : 'none';
@@ -322,7 +381,18 @@ document.addEventListener('DOMContentLoaded', () => {
   onAuthStateChanged(auth, user => {
     if (!user) { showLoadingOverlay(false); showLoginScreen(true); return; }
     showLoginScreen(false);
-    if (!appStarted) { appStarted = true; startApp(); }
+    const email = emailAtual();
+    onSnapshot(doc(db, 'alm_usuarios', email), async snap => {
+      let u = snap.exists() ? snap.data() : null;
+      if (!u && email === ADMIN_PRINCIPAL) {           // primeiro acesso do admin principal
+        u = { email, nome: 'GUILHERME', perfil: 'admin', ativo: true, criadoEm: new Date().toISOString() };
+        try { await setDoc(doc(db, 'alm_usuarios', email), u); } catch (e) {}
+      }
+      if (!u || u.ativo === false) { window.USER = null; mostrarSemAcesso(!u ? 'Seu usuário ainda não tem um perfil no sistema.' : 'Seu usuário está desativado.'); return; }
+      window.USER = u;
+      if (!appStarted) { appStarted = true; startApp(); }
+      else if (typeof aplicarPermissoes === 'function') aplicarPermissoes();
+    }, () => mostrarSemAcesso('Não foi possível ler o seu perfil.'));
   });
 });
 
@@ -618,7 +688,16 @@ window.showLoadingOverlay = showLoadingOverlay;
   .sb-ico { width:20px; text-align:center; }
   .sb-badge { margin-left:auto; background:#f0a500; color:#1b1b1b; font-size:11px; font-weight:700; border-radius:10px; padding:1px 8px; }
   .sb-badge.red { background:#ff6b5e; color:#fff; }
-  .sb-subitems { padding:2px 0 6px; }
+  .sb-subitems { padding:2px 0 6px; display:none; }
+  .sb-subitems.open { display:block; }
+  .sb-caret { margin-left:auto; font-size:11px; color:#9fb3d9; padding:2px 6px; border-radius:4px; }
+  .sb-caret:hover { background:rgba(255,255,255,.1); color:#fff; }
+  .sb-user { color:#fff; font-size:14px; font-weight:600; margin-top:2px; }
+  .sb-perfil { display:inline-block; margin-top:4px; font-size:10px; letter-spacing:.08em; background:rgba(255,255,255,.12); color:#cfe0ff; padding:2px 8px; border-radius:10px; }
+  .sb-foot-btns { display:flex; gap:6px; margin-top:10px; }
+  .sb-foot-btns button { flex:1; background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.12); color:#dfe7f5; border-radius:8px; padding:7px 4px; font-size:12px; cursor:pointer; font-family:'DM Sans'; }
+  .sb-foot-btns button:hover { background:rgba(255,255,255,.16); }
+  [data-perm].sem-perm { display:none !important; }
   .sb-subitem { padding:6px 20px 6px 50px; font-size:13px; color:#b9c8e6; cursor:pointer; display:flex; gap:8px; }
   .sb-subitem:hover { color:#fff; background:rgba(255,255,255,.04); }
   .sb-subitem.active { color:#fff; font-weight:600; }
@@ -675,7 +754,7 @@ window.showLoadingOverlay = showLoadingOverlay;
 <div id="loginScreen">
   <form class="login-box" onsubmit="submitLogin(event)">
     <div class="tenor" style="font-size:22px;text-align:center;margin-bottom:6px">ALMOXARIFADO</div>
-    <div style="font-size:12px;color:var(--muted);text-align:center;margin-bottom:28px">SINAL SP · ACESSO DO APARELHO</div>
+    <div style="font-size:12px;color:var(--muted);text-align:center;margin-bottom:28px">SINAL SP · ENTRE COM O SEU USUÁRIO</div>
     <div class="form-group"><label>E-mail</label><input type="email" id="loginEmail" autocomplete="username" required></div>
     <div class="form-group"><label>Senha</label><input type="password" id="loginPass" autocomplete="current-password" required></div>
     <button class="btn btn-primary" type="submit" id="btnLogin">ENTRAR</button>
@@ -764,7 +843,7 @@ window.showLoadingOverlay = showLoadingOverlay;
     </div>
     <nav class="sb-nav">
       <div class="sb-item" data-nav="painel" onclick="nav('painel')"><span class="sb-ico">📊</span>Painel</div>
-      <div class="sb-item" data-nav="insumos" onclick="nav('insumos');setEFilterKey('all')"><span class="sb-ico">📦</span>Estoque</div>
+      <div class="sb-item" data-nav="insumos" onclick="nav('insumos');setEFilterKey('all')"><span class="sb-ico">📦</span>Estoque<span class="sb-caret" id="sbCaret" onclick="event.stopPropagation();toggleCats()">▸</span></div>
       <div class="sb-subitems" id="sbCats">
         <div class="sb-subitem" data-ef="FER" onclick="nav('insumos');setEFilterKey('FER')"><b>FER</b>Ferragens</div>
         <div class="sb-subitem" data-ef="PUX" onclick="nav('insumos');setEFilterKey('PUX')"><b>PUX</b>Puxadores e perfis</div>
@@ -773,16 +852,17 @@ window.showLoadingOverlay = showLoadingOverlay;
         <div class="sb-subitem" data-ef="CHA" onclick="nav('insumos');setEFilterKey('CHA')"><b>CHA</b>Chapas</div>
         <div class="sb-subitem" data-ef="CON" onclick="nav('insumos');setEFilterKey('CON')"><b>CON</b>Consumíveis</div>
       </div>
-      <div class="sb-item" data-nav="separacao" onclick="nav('separacao')"><span class="sb-ico">🧺</span>Separação<span class="sb-badge" id="bdgSep" style="display:none"></span></div>
-      <div class="sb-item" data-nav="compras" onclick="nav('compras')"><span class="sb-ico">🛒</span>Compras<span class="sb-badge red" id="bdgCompras" style="display:none"></span></div>
-      <div class="sb-item" data-nav="obras" onclick="nav('obras')"><span class="sb-ico">🏗</span>Obras</div>
+      <div class="sb-item" data-nav="separacao" data-perm="admin almoxarifado" onclick="nav('separacao')"><span class="sb-ico">🧺</span>Separação<span class="sb-badge" id="bdgSep" style="display:none"></span></div>
+      <div class="sb-item" data-nav="compras" data-perm="admin" onclick="nav('compras')"><span class="sb-ico">🛒</span>Compras<span class="sb-badge red" id="bdgCompras" style="display:none"></span></div>
+      <div class="sb-item" data-nav="obras" onclick="nav('obras')"><span class="sb-ico">🏗</span>Obras<span class="sb-badge" id="bdgImp" style="display:none"></span></div>
       <div class="sb-item" data-nav="movs" onclick="nav('movs')"><span class="sb-ico">🔁</span>Movimentações</div>
-      <div class="sb-item" data-nav="ferramentas" onclick="nav('ferramentas')"><span class="sb-ico">🔧</span>Ferramentas<span class="sb-badge" id="bdgTools" style="display:none"></span></div>
-      <div class="sb-sec">ADMINISTRAÇÃO 🔒</div>
-      <div class="sb-item" onclick="requireAdmin(()=>document.getElementById('tsFile').click())"><span class="sb-ico">📥</span>Importar TopSolid</div>
-      <div class="sb-item" data-nav="admin" onclick="requireAdmin(()=>nav('admin'))"><span class="sb-ico">⚙️</span>Cadastros e ajustes</div>
+      <div class="sb-item" data-nav="ferramentas" data-perm="admin almoxarifado" onclick="nav('ferramentas')"><span class="sb-ico">🔧</span>Ferramentas<span class="sb-badge" id="bdgTools" style="display:none"></span></div>
+      <div class="sb-sec" data-perm="admin projetista">PROJETO / ADMINISTRAÇÃO</div>
+      <div class="sb-item" data-perm="admin projetista" onclick="requirePerm('importar',()=>document.getElementById('tsFile').click())"><span class="sb-ico">📥</span>Importar TopSolid</div>
+      <div class="sb-item" data-nav="admin" data-perm="admin" onclick="nav('admin')"><span class="sb-ico">⚙️</span>Cadastros e ajustes</div>
     </nav>
-    <div class="sb-foot">Conectado como<br><span id="sbUser" style="color:#fff"></span></div>
+    <div class="sb-foot"><div class="sb-user" id="sbUser"></div><div class="sb-perfil" id="sbPerfil"></div><div style="font-size:11px;margin-top:4px" id="sbEmail"></div>
+      <div class="sb-foot-btns"><button onclick="abrirMinhaSenha()">🔑 Minha senha</button><button onclick="trocarUsuario()">⇄ Trocar usuário</button></div></div>
   </aside>
   <div class="main">
     <div class="topbar">
@@ -798,7 +878,7 @@ window.showLoadingOverlay = showLoadingOverlay;
       <div class="card"><h3>🧺 Separações pendentes</h3><div id="pnSep"></div></div>
       <div class="card"><h3>🔁 Últimas movimentações</h3><div id="pnMovs"></div></div>
     </div>
-    <div class="card" id="pnIncWrap" style="display:none"><h3>⚠️ Cadastros incompletos</h3><div class="imp-meta" style="margin:-6px 0 10px">Sem endereço ou sem estoque mínimo: não aparecem na ordem da separação nem entram em Compras por reposição. Clique para completar.</div><div id="pnInc"></div></div>
+    <div class="card" id="pnIncWrap" style="display:none"><h3>⚠️ Cadastros incompletos</h3><div class="imp-meta" style="margin:-6px 0 10px">Sem endereço, sem estoque mínimo ou com subcategoria fora da lista padrão. Sem endereço o item fica fora da ordem da separação; sem mínimo, não entra em Compras por reposição. Clique para completar.</div><div id="pnInc"></div></div>
   </div>
 
   <!-- SEPARAÇÃO -->
@@ -817,7 +897,8 @@ window.showLoadingOverlay = showLoadingOverlay;
 
   <!-- OBRAS -->
   <div class="page" id="page-obras">
-    <div class="toolbar"><button class="btn btn-primary" onclick="requireAdmin(()=>document.getElementById('tsFile').click())">📥 Importar projeto TopSolid</button></div>
+    <div class="toolbar"><button class="btn btn-primary" data-perm="admin projetista" onclick="requirePerm('importar',()=>document.getElementById('tsFile').click())">📥 Importar projeto TopSolid</button></div>
+    <div id="impPendentes"></div>
     <div class="history-list" id="adminObrasList"></div>
   </div>
 
@@ -855,7 +936,7 @@ window.showLoadingOverlay = showLoadingOverlay;
     <div class="toolbar">
       <input type="text" id="searchEstoque" placeholder="🔍 Buscar por código, descrição, subcategoria ou endereço" oninput="renderEstoqueGrid()" style="flex:1;min-width:260px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 14px;font-family:'DM Sans';font-size:14px;outline:none">
       <label style="display:flex;align-items:center;gap:6px;font-size:14px;color:var(--text2);cursor:pointer"><input type="checkbox" id="soBaixo" onchange="renderEstoqueGrid()"> Só abaixo do mínimo</label>
-      <button class="btn btn-ghost" onclick="requireAdmin(()=>abrirCadastroItem())">+ Cadastrar item</button>
+      <button class="btn btn-ghost" data-perm="admin" onclick="requireAdmin(()=>abrirCadastroItem())">+ Cadastrar item</button>
     </div>
     <div class="tbl-wrap"><table class="tbl">
       <thead><tr><th>Código</th><th>Descrição</th><th>Subcategoria</th><th>Endereço</th><th class="num">Saldo</th><th class="num">Reservado</th><th class="num">Disponível</th><th class="num">Mín / Máx</th><th>Situação</th></tr></thead>
@@ -870,6 +951,31 @@ window.showLoadingOverlay = showLoadingOverlay;
       <button onclick="goLock()" style="background:none;border:1px solid var(--border2);color:var(--muted);font-size:12px;font-weight:600;letter-spacing:.1em;padding:8px 18px;border-radius:10px;cursor:pointer;font-family:'DM Sans';display:flex;align-items:center;gap:8px;transition:all .2s" onmouseover="this.style.borderColor='var(--accent2)';this.style.color='var(--text)'" onmouseout="this.style.borderColor='var(--border2)';this.style.color='var(--muted)'">⬅ SAIR</button>
     </div>
     <div class="admin-grid" id="statsGrid"></div>
+    <!-- USUÁRIOS -->
+    <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">👥 USUÁRIOS</div>
+    <div class="imp-meta" style="margin-bottom:12px">Cada pessoa entra com o próprio login. Administrador: tudo. Almoxarifado: entradas, saídas, separação e ferramentas. Projetista: consulta e importação do TopSolid (itens novos vão para a sua aprovação). Para trocar a senha de alguém, desative e crie de novo, ou peça para a pessoa usar "Minha senha".</div>
+    <div id="usuariosLista" style="margin-bottom:12px"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
+      <div class="form-group" style="margin:0;flex:1;min-width:150px"><label>Nome</label><input type="text" id="novoUsuNome" placeholder="Ex: João"></div>
+      <div class="form-group" style="margin:0;flex:1;min-width:200px"><label>E-mail (login)</label><input type="email" id="novoUsuEmail" placeholder="joao@sinalsp.com.br" style="text-transform:none"></div>
+      <div class="form-group" style="margin:0;width:150px"><label>Senha inicial</label><input type="text" id="novoUsuSenha" placeholder="mín. 6" style="text-transform:none"></div>
+      <div class="form-group" style="margin:0;width:160px"><label>Perfil</label><select id="novoUsuPerfil"><option value="almoxarifado">Almoxarifado</option><option value="projetista">Projetista</option><option value="admin">Administrador</option></select></div>
+      <button class="btn btn-ghost" id="btnNovoUsu" style="width:auto;margin:0" onclick="criarUsuarioUI()">+ Criar usuário</button>
+    </div>
+
+    <!-- MAPA DO ALMOXARIFADO -->
+    <div class="divider"></div>
+    <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">🗺 MAPA DO ALMOXARIFADO</div>
+    <div class="imp-meta" style="margin-bottom:12px">Cada estante (E01, E02…) ou área (R01 = rack de chapas/perfis) com o número de prateleiras e de gavetas por prateleira. Os endereços do cadastro só podem ser escolhidos daqui. Prateleiras são contadas de baixo para cima e gavetas da esquerda para a direita. Use 0 gavetas para prateleira sem gaveta.</div>
+    <div id="mapaLista" style="margin-bottom:12px"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
+      <div class="form-group" style="margin:0"><label>Código</label><input type="text" id="mapaCod" placeholder="E01" style="width:90px"></div>
+      <div class="form-group" style="margin:0"><label>Prateleiras</label><input type="number" id="mapaPrat" min="1" max="20" placeholder="5" style="width:110px"></div>
+      <div class="form-group" style="margin:0"><label>Gavetas por prateleira</label><input type="number" id="mapaGav" min="0" max="40" placeholder="0" style="width:160px"></div>
+      <button class="btn btn-ghost" style="width:auto;margin:0" onclick="adicionarEstante()">+ Adicionar estante</button>
+    </div>
+
+    <div class="divider"></div>
 
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
       <div style="font-size:15px;font-weight:600;color:var(--text)">Ferramentas</div>
@@ -896,8 +1002,8 @@ window.showLoadingOverlay = showLoadingOverlay;
 
     <!-- Sessão do aparelho -->
     <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">APARELHO</div>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:14px;line-height:1.5">CONECTADO COMO <span id="sessionEmail" style="text-transform:none"></span></div>
-    <button class="btn btn-ghost" style="margin-bottom:8px" onclick="confirmLogout()">🔒 DESCONECTAR ESTE APARELHO</button>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:14px;line-height:1.5">VOCÊ ESTÁ CONECTADO COMO <span id="sessionEmail" style="text-transform:none"></span></div>
+    <button class="btn btn-ghost" style="margin-bottom:8px" onclick="confirmLogout()">⇄ SAIR / TROCAR USUÁRIO</button>
     <div class="divider"></div>
 
     <!-- Backup -->
@@ -1086,7 +1192,7 @@ window.showLoadingOverlay = showLoadingOverlay;
     </div>
     <div class="form-group"><label id="movQtdLabel">Quantidade</label><input type="number" id="movQtd" min="0" step="any" placeholder="0"></div>
     <div class="form-group" id="movDestinoWrap"><label>Destino</label><select id="movDestino"></select></div>
-    <div class="form-group"><label>Responsável</label><div class="emp-grid" id="movEmpGrid"></div></div>
+    <div class="form-group" id="movEmpWrap"><label>Retirado por (quem leva o material)</label><div class="emp-grid" id="movEmpGrid"></div></div>
     <div class="form-group"><label>Observação</label><input type="text" id="movObs" placeholder="EX: NF 1234"></div>
     <button class="btn btn-primary" id="btnMovOk" onclick="confirmarMov()">Confirmar</button>
     <button class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
@@ -1099,11 +1205,12 @@ window.showLoadingOverlay = showLoadingOverlay;
     <div class="modal-handle"></div>
     <div class="modal-title" id="itemTitle">Cadastrar item</div>
     <div class="modal-info" id="itemOrigem"></div>
-    <div class="form-group"><label>Categoria</label><select id="itemCat">
+    <div class="form-group"><label>Categoria</label><select id="itemCat" onchange="preencherSubcats()">
       <option value="FER">FER · FERRAGENS</option><option value="PUX">PUX · PUXADORES E PERFIS</option>
       <option value="FIT">FIT · FITAS DE BORDA</option><option value="ILU">ILU · ILUMINAÇÃO</option>
       <option value="CHA">CHA · CHAPAS</option><option value="CON">CON · CONSUMÍVEIS</option></select></div>
-    <div class="form-group"><label>Subcategoria</label><input type="text" id="itemSub" list="subcatList" placeholder="EX: DOBRADIÇA, CORREDIÇA, PARAFUSO"><datalist id="subcatList"></datalist></div>
+    <div class="form-group"><label>Subcategoria *</label><div style="display:flex;gap:8px"><select id="itemSub" style="flex:1"></select><button type="button" class="btn-sm" style="white-space:nowrap" onclick="novaSubcat()">+ Nova</button></div>
+      <div id="novaSubWrap" style="display:none;margin-top:8px;gap:8px"><input type="text" id="novaSubNome" placeholder="Nome da nova subcategoria (1 ou 2 palavras)" style="flex:1"><button type="button" class="btn-sm" onclick="salvarNovaSubcat()">Adicionar</button></div></div>
     <div class="form-group"><label>Descrição padrão (produto + medida + variação + marca)</label><input type="text" id="itemDesc" placeholder="EX: CORREDIÇA OCULTA GT3 SYNCRO 500 MM – HÄFELE"></div>
     <div style="display:flex;gap:10px">
       <div class="form-group" style="flex:1"><label>Unidade de estoque</label><select id="itemUn"><option>UN</option><option>PAR</option><option>M</option></select></div>
@@ -1114,7 +1221,9 @@ window.showLoadingOverlay = showLoadingOverlay;
       <div class="form-group" style="flex:1"><label>Ref. do fabricante</label><input type="text" id="itemRef" placeholder="EX: MZ-580310-00"></div>
     </div>
     <div style="display:flex;gap:10px">
-      <div class="form-group" style="flex:1"><label>Endereço *</label><input type="text" id="itemEnd" placeholder="Ex: E02-P03-G05"></div>
+      <div class="form-group" style="flex:2"><label>Endereço * <span id="endPreview" style="font-family:'DM Mono';color:var(--accent2);margin-left:6px"></span></label>
+        <div style="display:flex;gap:6px"><select id="endEst" onchange="endMudou('est')" style="flex:1"></select><select id="endPrat" onchange="endMudou('prat')" style="flex:1"></select><select id="endGav" onchange="endMudou('gav')" style="flex:1"></select></div>
+        <div class="imp-meta" id="endAviso"></div></div>
       <div class="form-group" style="flex:1"><label>Estoque mínimo * (pode ser 0)</label><input type="number" id="itemMin" min="0" step="any" placeholder="Obrigatório"></div>
     </div>
     <div class="form-group" id="itemContagemWrap"><label>Contagem física agora (obrigatória)</label><input type="number" id="itemContagem" min="0" step="any" placeholder="CONTE NA PRATELEIRA"></div>
@@ -1171,6 +1280,18 @@ window.showLoadingOverlay = showLoadingOverlay;
   </div>
 </div>
 
+<!-- MODAL: MINHA SENHA -->
+<div class="overlay" id="senhaOverlay">
+  <div class="modal" style="max-width:420px">
+    <div class="modal-title">🔑 Trocar minha senha</div>
+    <div class="form-group"><label>Nova senha</label><input type="password" id="senhaNova" style="text-transform:none"></div>
+    <div class="form-group"><label>Repita a nova senha</label><input type="password" id="senhaNova2" style="text-transform:none"></div>
+    <div class="login-error" id="senhaErro"></div>
+    <button class="btn btn-primary" onclick="salvarMinhaSenha()">Salvar</button>
+    <button class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+  </div>
+</div>
+
 <div class="overlay" id="confirmOverlay" style="z-index:700">
   <div class="modal" style="max-width:380px;text-align:center">
     <div class="modal-handle"></div>
@@ -1214,7 +1335,7 @@ function getCats() {
 
 // ── INIT (chamado após Firebase pronto) ───────────────────────────
 function initApp() {
-  document.getElementById('app').classList.add('on'); nav('painel');
+  document.getElementById('app').classList.add('on'); aplicarPermissoes(); nav('painel');
   updateClock();
   setInterval(updateClock, 1000);
   // Inicializa categorias se vazio
@@ -1905,6 +2026,7 @@ function quickActionInsumo(action) {
 // ── Entrada / saída
 function abrirMov(codigo) {
   const it = itemPorCod(codigo); if (!it) return;
+  if (!pode('movimentar')) { showToast('🔒 Seu perfil só consulta o estoque'); return; }
   movState = { codigo, tipo: estPendingTipo || null, emp: '' };
   estPendingTipo = null;
   document.getElementById('movItemNome').textContent = it.codigo + ' · ' + it.descricao;
@@ -1928,6 +2050,7 @@ function setMovTipo(t) {
   document.querySelectorAll('[data-mtipo]').forEach(b => b.classList.toggle('selected', b.dataset.mtipo === t));
   document.getElementById('movTitle').textContent = !t ? 'Entrada ou saída?' : (t === 'entrada' ? '📥 Entrada no estoque' : '📤 Saída do estoque');
   document.getElementById('movDestinoWrap').style.display = t === 'saida' ? 'block' : 'none';
+  document.getElementById('movEmpWrap').style.display = t === 'saida' ? 'block' : 'none';
   const b = document.getElementById('btnMovOk');
   b.className = 'btn ' + (!t ? 'btn-ghost' : (t === 'entrada' ? 'btn-success' : 'btn-danger'));
   b.textContent = !t ? 'Escolha entrada ou saída' : (t === 'entrada' ? '📥 Confirmar entrada' : '📤 Confirmar saída');
@@ -1942,8 +2065,8 @@ async function confirmarMov() {
   const it = itemPorCod(movState.codigo); if (!it || !movState.tipo) return;
   let qtd = parseFloat(document.getElementById('movQtd').value);
   if (!qtd || qtd <= 0) { showToast('⚠️ Informe a quantidade'); return; }
-  if (!movState.emp) { showToast('⚠️ Escolha o responsável'); return; }
-  let info = { por: movState.emp, obs: document.getElementById('movObs').value.trim().toUpperCase() };
+  if (movState.tipo === 'saida' && !movState.emp) { showToast('⚠️ Escolha quem está levando o material'); return; }
+  let info = { retiradoPor: movState.tipo === 'saida' ? movState.emp : null, obs: document.getElementById('movObs').value.trim().toUpperCase() };
   if (movState.tipo === 'saida') {
     const d = document.getElementById('movDestino').value;
     if (!d) { showToast('⚠️ Escolha a obra ou uso interno'); return; }
@@ -1970,12 +2093,12 @@ function abrirCadastroItem(pre) {
   document.getElementById('itemOrigem').textContent = pre.origem || 'CADASTRO MANUAL (ITEM QUE NÃO VEM DO TOPSOLID)';
   const set = (id, v) => { document.getElementById(id).value = v == null ? '' : v; };
   set('itemCat', pre.categoria || 'FER'); document.getElementById('itemCat').disabled = false;
-  set('itemSub', pre.subcategoria); set('itemDesc', pre.descricao); set('itemUn', pre.unidade || 'UN');
-  set('itemMax', ''); set('itemFab', pre.fabricante); set('itemRef', pre.ref); set('itemEnd', ''); set('itemMin', ''); set('itemContagem', '');
+  set('itemDesc', pre.descricao); set('itemUn', pre.unidade || 'UN');
+  set('itemMax', ''); set('itemFab', pre.fabricante); set('itemRef', pre.ref); preencherEndereco(''); set('itemMin', ''); set('itemContagem', '');
   document.getElementById('itemContagemWrap').style.display = 'block';
   document.getElementById('itemAjusteWrap').style.display = 'none';
   document.getElementById('btnItemOk').textContent = 'Cadastrar e gerar código';
-  preencherSubcats();
+  preencherSubcats(pre.subcategoria);
   abrirOverlayItem();
 }
 function editarItem(codigo) {
@@ -1985,15 +2108,15 @@ function editarItem(codigo) {
   document.getElementById('itemOrigem').textContent = 'CÓDIGO E CATEGORIA NÃO MUDAM. O SALDO SÓ MUDA POR MOVIMENTAÇÃO OU AJUSTE.';
   const set = (id, v) => { document.getElementById(id).value = v == null ? '' : v; };
   set('itemCat', it.categoria); document.getElementById('itemCat').disabled = true;
-  set('itemSub', it.subcategoria); set('itemDesc', it.descricao); set('itemUn', it.unidade);
+  set('itemDesc', it.descricao); set('itemUn', it.unidade);
   set('itemMax', it.maximo || ''); const r = (it.refs || [])[0] || {};
-  set('itemFab', r.fabricante); set('itemRef', r.ref); set('itemEnd', it.endereco); set('itemMin', it.minimoDefinido ? (it.minimo || 0) : '');
+  set('itemFab', r.fabricante); set('itemRef', r.ref); preencherEndereco(it.endereco); set('itemMin', it.minimoDefinido ? (it.minimo || 0) : '');
   document.getElementById('itemContagemWrap').style.display = 'none';
   document.getElementById('itemAjusteWrap').style.display = 'block';
   document.getElementById('itemSaldoInfo').textContent = 'SALDO NO SISTEMA: ' + fq(it.saldo) + ' ' + it.unidade;
   set('ajusteQtd', ''); set('ajusteMotivo', '');
   document.getElementById('btnItemOk').textContent = 'Salvar alterações';
-  preencherSubcats();
+  preencherSubcats(it.subcategoria);
   abrirOverlayItem();
 }
 function abrirOverlayItem() {
@@ -2003,20 +2126,135 @@ function abrirOverlayItem() {
 }
 function fecharOverlayItem() { document.getElementById('itemOverlay').classList.remove('open'); }
 function cancelarItem() { if (impState && itemState.linhaIdx != null) fecharOverlayItem(); else closeModal(); }
-function preencherSubcats() {
-  const subs = [...new Set(EST.itens().map(i => i.subcategoria).filter(Boolean))].sort();
-  document.getElementById('subcatList').innerHTML = subs.map(s => `<option value="${esc(s)}">`).join('');
+// ── Endereços (travados pelo mapa do almoxarifado)
+// Formato: E02-P03-G05 (estante-prateleira-gaveta) ou E02-P03 (prateleira sem gaveta)
+const pad2 = n => String(n).padStart(2, '0');
+function parseEnd(e) { const m = String(e || '').match(/^([A-Z]\d{2})-P(\d{2})(?:-G(\d{2}))?$/); return m ? { est: m[1], prat: m[2], gav: m[3] || '' } : null; }
+function enderecoValido(e) {
+  const p = parseEnd(e); if (!p) return false;
+  const est = (EST.mapa().estantes || []).find(x => x.codigo === p.est); if (!est) return false;
+  if (+p.prat < 1 || +p.prat > est.prateleiras) return false;
+  return est.gavetas > 0 ? (+p.gav >= 1 && +p.gav <= est.gavetas) : !p.gav;
+}
+function ocupanteGaveta(end, exceto) {
+  if (!parseEnd(end) || !parseEnd(end).gav) return null;      // prateleira sem gaveta pode ter vários itens
+  return EST.itens().find(i => i.endereco === end && i.codigo !== exceto) || null;
+}
+function preencherEndereco(atual) {
+  const p = enderecoValido(atual) ? parseEnd(atual) : { est: '', prat: '', gav: '' };
+  const ests = EST.mapa().estantes || [];
+  document.getElementById('endEst').innerHTML = ests.length ? '<option value="">Estante...</option>' + ests.map(e => `<option value="${e.codigo}"${e.codigo === p.est ? ' selected' : ''}>${e.codigo}</option>`).join('')
+    : '<option value="">Sem mapa cadastrado</option>';
+  preencherPrat(p.prat, p.gav);
+  document.getElementById('endAviso').innerHTML = !ests.length ? '⚠️ Cadastre o mapa em <b>Cadastros e ajustes → Mapa do almoxarifado</b>.'
+    : (atual && !enderecoValido(atual) ? '⚠️ Endereço antigo "' + esc(atual) + '" fora do mapa: escolha de novo.' : '');
+}
+function preencherPrat(prat, gav) {
+  const est = (EST.mapa().estantes || []).find(x => x.codigo === document.getElementById('endEst').value);
+  const sp = document.getElementById('endPrat'), sg = document.getElementById('endGav');
+  sp.innerHTML = !est ? '<option value="">Prateleira...</option>' : '<option value="">Prateleira...</option>' + Array.from({ length: est.prateleiras }, (_, k) => `<option value="${pad2(k + 1)}"${pad2(k + 1) === prat ? ' selected' : ''}>P${pad2(k + 1)}</option>`).join('');
+  if (!est) sg.innerHTML = '<option value="">Gaveta...</option>';
+  else if (!est.gavetas) sg.innerHTML = '<option value="">— sem gaveta —</option>';
+  else {
+    const base = est.codigo + '-P' + (sp.value || '00');
+    sg.innerHTML = '<option value="">Gaveta...</option>' + Array.from({ length: est.gavetas }, (_, k) => { const g = pad2(k + 1), oc = sp.value ? ocupanteGaveta(base + '-G' + g, itemState.codigo) : null;
+      return `<option value="${g}"${g === gav ? ' selected' : ''}${oc ? ' disabled' : ''}>G${g}${oc ? ' · ocupada (' + oc.codigo + ')' : ''}</option>`; }).join('');
+  }
+  sg.disabled = !est || !est.gavetas;
+  atualizarEndPreview();
+}
+function endMudou(qual) {
+  if (qual === 'est') preencherPrat('', '');
+  else if (qual === 'prat') preencherPrat(document.getElementById('endPrat').value, '');
+  else atualizarEndPreview();
+}
+function enderecoEscolhido() {
+  const est = (EST.mapa().estantes || []).find(x => x.codigo === document.getElementById('endEst').value);
+  const prat = document.getElementById('endPrat').value, gav = document.getElementById('endGav').value;
+  if (!est || !prat) return '';
+  if (est.gavetas > 0 && !gav) return '';
+  return est.codigo + '-P' + prat + (est.gavetas > 0 ? '-G' + gav : '');
+}
+function atualizarEndPreview() { const e = enderecoEscolhido(); document.getElementById('endPreview').textContent = e ? '📍 ' + e : ''; }
+
+// ── Mapa do almoxarifado (Admin)
+function renderMapa() {
+  const el = document.getElementById('mapaLista'); if (!el) return;
+  const ests = EST.mapa().estantes || [];
+  const usados = e => EST.itens().filter(i => (parseEnd(i.endereco) || {}).est === e).length;
+  el.innerHTML = ests.length === 0 ? '<div class="imp-meta">Nenhuma estante cadastrada. Sem o mapa, não é possível escolher endereços.</div>' :
+    `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Estante / área</th><th class="num">Prateleiras</th><th class="num">Gavetas por prateleira</th><th class="num">Posições</th><th class="num">Itens guardados</th><th></th></tr></thead><tbody>` +
+    ests.map((e, k) => `<tr><td class="cod" style="font-size:14px">${e.codigo}</td><td class="num">${e.prateleiras}</td><td class="num">${e.gavetas || 'sem gaveta'}</td>
+      <td class="num">${e.prateleiras * (e.gavetas || 1)}</td><td class="num">${usados(e.codigo)}</td>
+      <td>${usados(e.codigo) ? '' : `<button class="btn-sm del" onclick="removerEstante(${k})">Remover</button>`}</td></tr>`).join('') + '</tbody></table></div>';
+  const prox = 'E' + pad2(ests.filter(e => e.codigo[0] === 'E').length + 1);
+  const c = document.getElementById('mapaCod'); if (c && !c.value) c.value = prox;
+}
+async function adicionarEstante() {
+  const cod = document.getElementById('mapaCod').value.trim().toUpperCase();
+  const prat = parseInt(document.getElementById('mapaPrat').value, 10), gav = parseInt(document.getElementById('mapaGav').value || '0', 10);
+  if (!/^[A-Z]\d{2}$/.test(cod)) { showToast('⚠️ Código no formato letra + 2 números: E01 (estante), R01 (rack)'); return; }
+  if (!prat || prat < 1 || prat > 20) { showToast('⚠️ Informe quantas prateleiras (1 a 20)'); return; }
+  if (gav < 0 || gav > 40) { showToast('⚠️ Gavetas por prateleira: 0 a 40'); return; }
+  const mapa = JSON.parse(JSON.stringify(EST.mapa())); mapa.estantes = mapa.estantes || [];
+  if (mapa.estantes.some(e => e.codigo === cod)) { showToast('⚠️ ' + cod + ' já existe'); return; }
+  mapa.estantes.push({ codigo: cod, prateleiras: prat, gavetas: gav });
+  mapa.estantes.sort((a, b) => a.codigo.localeCompare(b.codigo));
+  await EST.salvarMapa(mapa);
+  ['mapaCod', 'mapaPrat', 'mapaGav'].forEach(id => document.getElementById(id).value = '');
+  showToast('✅ ' + cod + ' adicionada: ' + prat * (gav || 1) + ' posições');
+}
+function removerEstante(k) {
+  const mapa = JSON.parse(JSON.stringify(EST.mapa())); const e = mapa.estantes[k];
+  showConfirm('🗺', 'Remover ' + e.codigo + '?', 'Nenhum item está guardado nela.', async () => { mapa.estantes.splice(k, 1); await EST.salvarMapa(mapa); });
+}
+
+const SUBCATS_PADRAO = {
+  FER: ['DOBRADIÇA','CORREDIÇA','MINIFIX','CAVILHA','PARAFUSO','BUCHA','CONECTOR','CANTONEIRA','SUPORTE DE PRATELEIRA','PÉ / SAPATA','PISTÃO / ARTICULADOR','FECHADURA','TRILHO / ROLDANA','TUBO DE CABIDEIRO'],
+  PUX: ['PUXADOR','PERFIL PUXADOR','PERFIL DE ALUMÍNIO'],
+  FIT: ['FITA PVC','FITA ABS','FITA DE MADEIRA'],
+  ILU: ['PERFIL DE LED','FITA DE LED','FONTE / DRIVER','DIFUSOR','SPOT / LUMINÁRIA','SENSOR / INTERRUPTOR','CABO / CONECTOR ELÉTRICO'],
+  CHA: ['MDF','MDP','COMPENSADO','HDF / FUNDO'],
+  CON: ['COLA','PINO / GRAMPO DE PINADOR','LIXA','FITA ADESIVA','SILICONE / SELANTE','TINTA / VERNIZ / SOLVENTE','BROCA / FRESA','EMBALAGEM'],
+};
+const subcatsDe = cat => ((EST.subcats() || SUBCATS_PADRAO)[cat] || []);
+const subcatValida = i => subcatsDe(i.categoria).includes(i.subcategoria);
+function preencherSubcats(atual) {
+  const sel = document.getElementById('itemSub');
+  const cat = document.getElementById('itemCat').value;
+  const lista = subcatsDe(cat);
+  const valor = atual !== undefined ? atual : sel.value;
+  sel.innerHTML = '<option value="">Escolha...</option>' + lista.map(x => `<option${x === valor ? ' selected' : ''}>${esc(x)}</option>`).join('');
+  document.getElementById('novaSubWrap').style.display = 'none';
+}
+function novaSubcat() {
+  const w = document.getElementById('novaSubWrap'); w.style.display = 'flex';
+  document.getElementById('novaSubNome').value = ''; document.getElementById('novaSubNome').focus();
+}
+async function salvarNovaSubcat() {
+  const nome = document.getElementById('novaSubNome').value.trim().toUpperCase();
+  const cat = document.getElementById('itemCat').value;
+  if (!nome) { showToast('⚠️ Digite o nome'); return; }
+  const mapa = JSON.parse(JSON.stringify(EST.subcats() || SUBCATS_PADRAO));
+  if (Object.values(mapa).some(l => l.some(x => TS.norm(x) === TS.norm(nome)))) { showToast('⚠️ Essa subcategoria já existe'); return; }
+  mapa[cat] = [...(mapa[cat] || []), nome].sort((a, b) => a.localeCompare(b));
+  try { await EST.salvarSubcats(mapa); window._subcats = mapa; preencherSubcats(nome); showToast('✅ Subcategoria ' + nome + ' criada em ' + cat); }
+  catch (e) { showToast('❌ ' + e.message); }
 }
 async function salvarItem() {
   const g = id => document.getElementById(id).value.trim();
   const dados = {
-    categoria: g('itemCat'), subcategoria: g('itemSub').toUpperCase(), descricao: g('itemDesc').toUpperCase(),
-    unidade: g('itemUn'), maximo: parseFloat(g('itemMax')) || 0, endereco: g('itemEnd').toUpperCase(),
+    categoria: g('itemCat'), subcategoria: g('itemSub'), descricao: g('itemDesc').toUpperCase(),
+    unidade: g('itemUn'), maximo: parseFloat(g('itemMax')) || 0, endereco: enderecoEscolhido(),
     minimo: parseFloat(g('itemMin')) || 0,
     refs: g('itemRef') ? [{ fabricante: g('itemFab').toUpperCase(), ref: g('itemRef').toUpperCase() }] : [],
   };
-  if (!dados.subcategoria || !dados.descricao) { showToast('⚠️ Preencha subcategoria e descrição'); return; }
-  if (!dados.endereco) { showToast('⚠️ O endereço é obrigatório (onde o item fica guardado)'); document.getElementById('itemEnd').focus(); return; }
+  if (!dados.subcategoria) { showToast('⚠️ Escolha a subcategoria'); return; }
+  if (!dados.descricao) { showToast('⚠️ Preencha a descrição'); return; }
+  if (!(EST.mapa().estantes || []).length) { showToast('⚠️ Cadastre primeiro o mapa do almoxarifado (Cadastros e ajustes)'); return; }
+  if (!dados.endereco) { showToast('⚠️ Escolha o endereço: estante, prateleira e gaveta'); return; }
+  const ocup = ocupanteGaveta(dados.endereco, itemState.codigo);
+  if (ocup) { showToast('⚠️ A gaveta ' + dados.endereco + ' já é do item ' + ocup.codigo + '. Uma gaveta guarda um item só.'); return; }
   if (g('itemMin') === '') { showToast('⚠️ Informe o estoque mínimo (pode ser 0)'); document.getElementById('itemMin').focus(); return; }
   dados.minimoDefinido = true;
   const dupRef = dados.refs[0] && EST.itens().find(i => i.codigo !== itemState.codigo && (i.refs || []).some(r => TS.norm(r.ref) === TS.norm(dados.refs[0].ref)));
@@ -2051,7 +2289,7 @@ async function ajustarSaldo() {
   if (!motivo) { showToast('⚠️ Escolha o motivo do ajuste'); return; }
   const qtd = parseFloat(raw);
   showConfirm('⚖️', 'Ajustar ' + it.codigo + '?', 'Saldo vai de ' + fq(it.saldo) + ' para ' + fq(qtd) + ' ' + it.unidade + '. Motivo: ' + motivo + '. Fica registrado no histórico.', async () => {
-    try { await EST.movimentar(it.codigo, 'ajuste', qtd, { motivo, por: window.currentUserEmail ? window.currentUserEmail() : '' }); showToast('⚖️ Saldo ajustado'); }
+    try { await EST.movimentar(it.codigo, 'ajuste', qtd, { motivo }); showToast('⚖️ Saldo ajustado'); }
     catch (e) { showToast('❌ ' + e.message); }
   });
 }
@@ -2102,6 +2340,7 @@ function excluirLinha(idx, sel) {
   impState.linhas[idx].decisao = { acao: 'excluido', motivo: sel.value };
   renderImportacao();
 }
+function solicitarLinha(idx) { impState.linhas[idx].decisao = { acao: 'solicitado', por: window.currentUserNome() }; renderImportacao(); }
 function desfazerLinha(idx) {
   const l = impState.linhas[idx];
   l.decisao = l.status === 'reconhecido' ? { acao: 'auto', item: l.item } : null;
@@ -2110,8 +2349,11 @@ function desfazerLinha(idx) {
 function renderImportacao() {
   const s = impState; if (!s) return;
   const L = s.linhas;
-  const cont = { auto: 0, pend: 0, cad: 0, lig: 0, exc: 0 };
-  L.forEach(l => { const a = l.decisao && l.decisao.acao; if (!a) cont.pend++; else if (a === 'auto') cont.auto++; else if (a === 'cadastrado') cont.cad++; else if (a === 'ligado') cont.lig++; else cont.exc++; });
+  const admin = pode('cadastrar');
+  // Para o admin, "cadastro solicitado" ainda é pendência; para o projetista, já está resolvido
+  const pendente = l => !l.decisao || (admin && l.decisao.acao === 'solicitado');
+  const cont = { auto: 0, pend: 0, cad: 0, lig: 0, exc: 0, sol: 0 };
+  L.forEach(l => { const a = l.decisao && l.decisao.acao; if (pendente(l)) cont.pend++; else if (a === 'auto') cont.auto++; else if (a === 'cadastrado') cont.cad++; else if (a === 'ligado') cont.lig++; else if (a === 'solicitado') cont.sol++; else cont.exc++; });
   const anterior = EST.demandas().find(d => d.id === s.obra.id);
   document.getElementById('impObra').innerHTML = '🏗 <b>' + esc(s.obra.nome) + '</b> · VERSÃO ' + s.obra.versao + ' · ' + esc(s.arquivo) +
     '<br>' + s.totalExcel + ' LINHAS NO EXCEL → ' + L.length + ' ITENS DEPOIS DE LIMPAR E SOMAR' +
@@ -2119,24 +2361,27 @@ function renderImportacao() {
       (Object.values(anterior.separado || {}).some(v => v > 0) ? '<br>✅ O QUE JÁ FOI SEPARADO DA V' + anterior.versao + ' É MANTIDO E DESCONTADO DA NOVA DEMANDA' : '') : '');
   document.getElementById('impResumo').innerHTML =
     `<span class="imp-pill" style="color:#f0a500">⏳ ${cont.pend} A REVISAR</span><span class="imp-pill" style="color:var(--green)">✅ ${cont.auto} RECONHECIDOS</span>` +
-    `<span class="imp-pill">🆕 ${cont.cad} CADASTRADOS</span><span class="imp-pill">🔗 ${cont.lig} LIGADOS</span><span class="imp-pill" style="color:var(--red)">🚫 ${cont.exc} EXCLUÍDOS</span>`;
+    `<span class="imp-pill">🆕 ${cont.cad} CADASTRADOS</span>${admin ? '' : `<span class="imp-pill">📨 ${cont.sol} PEDIDOS AO ADMIN</span>`}<span class="imp-pill">🔗 ${cont.lig} LIGADOS</span><span class="imp-pill" style="color:var(--red)">🚫 ${cont.exc} EXCLUÍDOS</span>` +
+    (s.pendenteId ? `<div style="width:100%;font-size:12px;color:var(--muted);margin-top:4px">📨 Enviado por <b>${esc(s.enviadoPor || '')}</b> em ${fmtData(s.enviadoEm)} para aprovação</div>` : '');
   const opcItens = '<option value="">🔗 LIGAR A ITEM EXISTENTE...</option>' + EST.itens().filter(i => i.ativo !== false)
     .sort((a, b) => a.codigo.localeCompare(b.codigo)).map(i => `<option value="${esc(i.codigo)}">${esc(i.codigo)} · ${esc(i.descricao)} (${esc(i.unidade)})</option>`).join('');
   const opcExc = '<option value="">🚫 EXCLUIR...</option>' + MOTIVOS_EXC.map(m => `<option>${m}</option>`).join('');
-  const ordem = l => !l.decisao ? 0 : (l.decisao.acao === 'auto' ? 3 : 1);
+  const ordem = l => pendente(l) ? 0 : (l.decisao.acao === 'auto' ? 3 : 1);
   const idxs = L.map((_, i) => i).sort((a, b) => ordem(L[a]) - ordem(L[b]));
   document.getElementById('impLista').innerHTML = idxs.map(i => {
     const l = L[i], d = l.decisao;
     const it = d && d.item ? itemPorCod(d.item) : null;
-    const cls = !d ? 'pend' : (d.acao === 'excluido' ? 'exc' : 'ok');
+    const cls = pendente(l) ? 'pend' : (d.acao === 'excluido' ? 'exc' : 'ok');
     const avisos = [l.motivoSuspeita ? '🔎 ' + l.motivoSuspeita : '', l.dica ? '💡 ' + l.dica : '', l.regra ? '⚙️ ' + l.regra : '',
       l.linhasOrigem > 1 ? '∑ ' + l.linhasOrigem + ' LINHAS SOMADAS' : ''].filter(Boolean).join(' · ');
     let estado;
-    if (!d) estado = `<div class="imp-acoes">
-        <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="cadastrarLinha(${i})">🆕 CADASTRAR</button>
+    if (pendente(l)) estado = (d && d.acao === 'solicitado' ? `<div class="imp-meta">📨 Cadastro pedido por <b>${esc(d.por || '')}</b></div>` : '') + `<div class="imp-acoes">
+        ${admin ? `<button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="cadastrarLinha(${i})">🆕 CADASTRAR</button>`
+                : `<button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="solicitarLinha(${i})">📨 PEDIR CADASTRO AO ADMIN</button>`}
         <select onchange="ligarLinha(${i},this)">${opcItens}</select>
         <select onchange="excluirLinha(${i},this)">${opcExc}</select></div>`;
     else if (d.acao === 'auto') estado = `<div class="imp-meta">✅ ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} (POR ${esc(l.via)}) <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="impState.linhas[${i}].decisao=null;renderImportacao()">REVISAR</span></div>`;
+    else if (d.acao === 'solicitado') estado = `<div class="imp-meta">📨 CADASTRO PEDIDO AO ADMIN <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     else if (d.acao === 'excluido') estado = `<div class="imp-meta">🚫 EXCLUÍDO: ${esc(d.motivo)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     else estado = `<div class="imp-meta">${d.acao === 'cadastrado' ? '🆕 CADASTRADO' : '🔗 LIGADO (SÓ NESTA OBRA)'}: ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     return `<div class="imp-row ${cls}"><div class="imp-top"><div class="imp-nome">${esc(l.chave)}</div><div class="imp-qtd">${fq(l.qtd)} ${esc(l.unidade)}</div></div>
@@ -2144,7 +2389,8 @@ function renderImportacao() {
   }).join('');
   const b = document.getElementById('btnImpOk');
   b.disabled = cont.pend > 0;
-  b.textContent = cont.pend > 0 ? 'Faltam ' + cont.pend + ' itens para revisar' : 'Confirmar demanda da obra';
+  b.textContent = cont.pend > 0 ? 'Faltam ' + cont.pend + ' itens para revisar'
+    : (!admin && cont.sol > 0 ? '📨 Enviar para aprovação do admin (' + cont.sol + ' itens novos)' : 'Confirmar demanda da obra');
 }
 function cancelarImportacao() {
   const cad = impState ? impState.linhas.filter(l => l.decisao && l.decisao.acao === 'cadastrado').length : 0;
@@ -2195,12 +2441,22 @@ function montarDemanda(s, anterior) {
 }
 async function confirmarImportacao() {
   const s = impState; if (!s || s.linhas.some(l => !l.decisao)) return;
+  if (!pode('cadastrar') && s.linhas.some(l => l.decisao.acao === 'solicitado')) {
+    try {
+      await EST.salvarImportacaoPendente({ id: s.obra.id, obra: s.obra, arquivo: s.arquivo, totalExcel: s.totalExcel, linhas: s.linhas,
+        enviadoPor: window.currentUserNome(), enviadoEm: new Date().toISOString() });
+      impState = null; closeModal(); showToast('📨 Enviado para aprovação do admin');
+    } catch (e) { showToast('❌ Erro ao enviar: ' + e.message); }
+    return;
+  }
+  if (s.linhas.some(l => l.decisao.acao === 'solicitado')) { showToast('⚠️ Cadastre, ligue ou exclua os itens pedidos'); return; }
   const anterior = EST.demandas().find(d => d.id === s.obra.id);
   const gravar = async () => {
     const b = document.getElementById('btnImpOk'); b.disabled = true;
     try {
       const dem = montarDemanda(s, anterior);
       await EST.salvarImportacao(s.obra, dem);
+      if (s.pendenteId) await EST.removerImportacaoPendente(s.pendenteId);
       impState = null; closeModal();
       showToast('✅ Demanda gravada · ' + dem.pctCorretas + '% das linhas vieram certas do TopSolid');
       setTimeout(() => abrirDemanda(s.obra.id), 400);
@@ -2247,7 +2503,7 @@ function abrirDemanda(obraId) {
       <div class="imp-meta">${l.ja ? 'Separado ' + fq(l.ja) + ' · ' : ''}${l.pend > 0 ? 'Falta separar ' + fq(l.pend) + ' · saldo ' + fq(l.saldo) + (l.falta > 0 ? ' · <b style="color:var(--red)">faltam ' + fq(l.falta) + ' no estoque</b>' : ' · ✅ disponível') : '✅ separado'}${l.endereco ? ' · 📍 ' + esc(l.endereco) : ''}</div></div>`).join('');
   document.getElementById('demLista').innerHTML = html;
   const cor = d.correcoes || [];
-  const acoes = d.status === 'encerrada'
+  const acoes = !pode('obraStatus') ? '<div class="imp-meta">Só o administrador conclui ou cancela obras.</div>' : d.status === 'encerrada'
     ? `<button class="btn btn-ghost" onclick="reabrirObra('${esc(obraId)}')">↺ Reabrir obra</button>`
     : `<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-ghost" style="flex:1" onclick="encerrarObra('${esc(obraId)}','concluida')">✅ Concluir obra</button><button class="btn btn-ghost" style="flex:1;color:var(--red);border-color:var(--red)" onclick="encerrarObra('${esc(obraId)}','cancelada')">🚫 Cancelar obra</button></div>`;
   document.getElementById('demCorrecoes').innerHTML = (cor.length === 0 ? '' :
@@ -2315,13 +2571,13 @@ function renderMovs() {
   el.innerHTML = movs.length === 0 ? '<div class="empty"><div class="e-icon">📋</div><p>NENHUMA MOVIMENTAÇÃO</p></div>' : movs.map(m => `
     <div class="hist-item"><div class="hist-dot ${m.tipo === 'saida' ? 'retirada' : 'devolucao'}"></div><div class="hist-body">
       <div class="hist-title">${esc(m.itemId)} · ${esc(m.descricao)}</div>
-      <div class="hist-meta">${rot[m.tipo] || m.tipo} · <b>${fq(m.qtd)} ${esc(m.unidade)}</b> · SALDO ${fq(m.saldoApos)} · POR <b>${esc(m.por)}</b> · ${fmtData(m.em)}</div>
+      <div class="hist-meta">${rot[m.tipo] || m.tipo} · <b>${fq(m.qtd)} ${esc(m.unidade)}</b> · SALDO ${fq(m.saldoApos)} · REGISTRADO POR <b>${esc(m.por)}</b>${m.retiradoPor ? ' · RETIRADO POR <b>' + esc(m.retiradoPor) + '</b>' : ''} · ${fmtData(m.em)}</div>
       ${m.obraNome ? `<div class="hist-meta">🏗 ${esc(m.obraNome)}</div>` : ''}${m.motivo ? `<div class="hist-meta">MOTIVO: ${esc(m.motivo)}</div>` : ''}${m.obs ? `<div class="hist-meta">📝 ${esc(m.obs)}</div>` : ''}
     </div></div>`).join('');
 }
 function exportMovsCSV() {
-  const rows = [['Data', 'Tipo', 'Código', 'Descrição', 'Qtd', 'Unidade', 'Saldo após', 'Responsável', 'Obra', 'Motivo', 'Obs']];
-  EST.movs().forEach(m => rows.push([fmtData(m.em), m.tipo, m.itemId, m.descricao, m.qtd, m.unidade, m.saldoApos, m.por, m.obraNome || '', m.motivo || '', m.obs || '']));
+  const rows = [['Data', 'Tipo', 'Código', 'Descrição', 'Qtd', 'Unidade', 'Saldo após', 'Registrado por', 'Retirado por', 'Obra', 'Motivo', 'Obs']];
+  EST.movs().forEach(m => rows.push([fmtData(m.em), m.tipo, m.itemId, m.descricao, m.qtd, m.unidade, m.saldoApos, m.por, m.retiradoPor || '', m.obraNome || '', m.motivo || '', m.obs || '']));
   const csv = '﻿' + rows.map(r => r.map(c => '"' + String(c == null ? '' : c).replace(/"/g, '""') + '"').join(';')).join('\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
   a.download = 'movimentacoes_estoque_' + new Date().toISOString().slice(0, 10) + '.csv'; a.click();
@@ -2333,27 +2589,65 @@ let paginaAtual = 'painel';
 let sepObraAberta = null;
 
 function nav(p) {
-  if (p === 'admin' && !adminLiberado()) { requireAdmin(() => nav('admin')); return; }
+  const precisa = { compras: 'compras', admin: 'admin', separacao: 'separar', ferramentas: 'ferramentas' }[p];
+  if (precisa && !pode(precisa)) { showToast('🔒 Seu perfil não tem acesso a esta tela'); return; }
+  toggleCats(p === 'insumos');
   paginaAtual = p;
   document.querySelectorAll('.page').forEach(x => x.classList.toggle('active', x.id === 'page-' + p));
   document.querySelectorAll('.sb-item[data-nav]').forEach(x => x.classList.toggle('active', x.dataset.nav === p));
   document.getElementById('pgTitle').textContent = TITULOS[p] || '';
   if (p !== 'separacao') sepObraAberta = null;
-  if (p === 'admin') { const se = document.getElementById('sessionEmail'); if (se && window.currentUserEmail) se.textContent = window.currentUserEmail(); renderAdmin(); renderHistory(); renderAdminItens(); }
+  if (p === 'admin') { const se = document.getElementById('sessionEmail'); if (se && window.currentUserEmail) se.textContent = window.currentUserEmail(); renderAdmin(); renderHistory(); renderAdminItens(); renderMapa(); renderUsuarios(); }
   if (p === 'ferramentas') renderTools();
   renderEstoque();
   window.scrollTo(0, 0);
 }
 function showTab(t) { nav(t); }                 // compatibilidade com o código antigo
-function goLock() { closeModal(); window._adminAte = 0; nav('painel'); }
+function goLock() { closeModal(); nav('painel'); }
 function resetLockTimer() {}                    // no computador não há bloqueio automático da tela
 
-// Admin: senha vale por 15 minutos neste aparelho
-function adminLiberado() { return (window.isAdminUser && window.isAdminUser()) || (window._adminAte || 0) > Date.now(); }
-function requireAdmin(fn) {
-  if (adminLiberado()) { fn(); return; }
-  window._adminPend = fn;
-  openAdminPin();
+// ── Perfis: o que cada um pode fazer (as regras do banco conferem o mesmo)
+const PERFIS = { admin: 'Administrador', almoxarifado: 'Almoxarifado', projetista: 'Projetista' };
+const PERM = {
+  movimentar: ['admin', 'almoxarifado'], separar: ['admin', 'almoxarifado'], ferramentas: ['admin', 'almoxarifado'],
+  compras: ['admin'], importar: ['admin', 'projetista'], cadastrar: ['admin'], ajustar: ['admin'],
+  obraStatus: ['admin'], usuarios: ['admin'], admin: ['admin'],
+};
+function pode(acao) { return !!(window.USER && (PERM[acao] || []).includes(window.USER.perfil)); }
+function requirePerm(acao, fn) { if (pode(acao)) fn(); else showToast('🔒 Seu perfil não tem acesso a esta função'); }
+function adminLiberado() { return pode('admin'); }
+function requireAdmin(fn) { requirePerm('admin', fn); }
+function aplicarPermissoes() {
+  const perfil = window.USER ? window.USER.perfil : '';
+  document.querySelectorAll('[data-perm]').forEach(el => el.classList.toggle('sem-perm', !el.dataset.perm.split(' ').includes(perfil)));
+  const u = window.USER || {};
+  const set = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+  set('sbUser', u.nome || ''); set('sbPerfil', (PERFIS[u.perfil] || '').toUpperCase()); set('sbEmail', u.email || '');
+  const pagina = { compras: 'compras', admin: 'admin', separacao: 'separar', ferramentas: 'ferramentas' }[paginaAtual];
+  if (pagina && !pode(pagina)) nav('painel');
+  renderEstoque();
+}
+function trocarUsuario() { showConfirm('⇄', 'Trocar de usuário?', 'Você sai do sistema e o próximo funcionário entra com o login dele.', () => window.doLogout()); }
+function abrirMinhaSenha() { document.getElementById('senhaNova').value = ''; document.getElementById('senhaNova2').value = ''; document.getElementById('senhaErro').textContent = ''; document.getElementById('senhaOverlay').classList.add('open'); }
+async function salvarMinhaSenha() {
+  const a = document.getElementById('senhaNova').value, b = document.getElementById('senhaNova2').value;
+  if (a.length < 6) { document.getElementById('senhaErro').textContent = 'A senha precisa ter pelo menos 6 caracteres.'; return; }
+  if (a !== b) { document.getElementById('senhaErro').textContent = 'As duas senhas não são iguais.'; return; }
+  const erro = await window.trocarMinhaSenha(a);
+  if (erro) { document.getElementById('senhaErro').textContent = erro; return; }
+  closeModal(); showToast('🔑 Senha alterada');
+}
+// Computador compartilhado: sai sozinho depois de 15 minutos sem uso
+let _ultimaAcao = Date.now();
+['click', 'keydown', 'mousemove', 'touchstart'].forEach(ev => document.addEventListener(ev, () => { _ultimaAcao = Date.now(); }, { passive: true }));
+setInterval(() => { if (window.USER && Date.now() - _ultimaAcao > 15 * 60 * 1000) window.doLogout(); }, 30000);
+
+// Estoque recolhível na barra lateral
+function toggleCats(forcar) {
+  const el = document.getElementById('sbCats'); if (!el) return;
+  const abrir = forcar === undefined ? !el.classList.contains('open') : forcar;
+  el.classList.toggle('open', abrir);
+  document.getElementById('sbCaret').textContent = abrir ? '▾' : '▸';
 }
 
 function setEFilterKey(k) {
@@ -2391,7 +2685,7 @@ function listaCompras() {
   }).filter(i => i.precisa && i.sugerido > 0).sort((a, b) => a.proj - b.proj);
 }
 function pedidosAbertos() { return EST.itens().filter(i => i.pedido && i.pedido.qtd > 0).sort((a, b) => (a.pedido.em || '').localeCompare(b.pedido.em || '')); }
-function cadastrosIncompletos() { return EST.itens().filter(i => i.ativo !== false && (!i.endereco || !i.minimoDefinido)); }
+function cadastrosIncompletos() { return EST.itens().filter(i => i.ativo !== false && (!enderecoValido(i.endereco) || !i.minimoDefinido || !subcatValida(i))); }
 function situacao(i, reservado) {
   const disp = i.saldo - reservado;
   if (i.saldo <= 0) return '<span class="tag zero">Sem estoque</span>';
@@ -2405,14 +2699,14 @@ function renderEstoque() {
   renderEstoqueGrid(); renderPainel(); renderSeparacao(); renderCompras(); renderAdminObras(); renderMovs(); atualizarBadges();
   if (paginaAtual === 'admin') renderAdminItens();
   if (impState && document.getElementById('importOverlay').classList.contains('open')) renderImportacao();
-  const u = document.getElementById('sbUser'); if (u && window.currentUserEmail) u.textContent = window.currentUserEmail();
+  renderImportacoesPendentes();
 }
 function atualizarBadges() {
   const nSep = EST.demandas().filter(d => pendentesDaDemanda(d).length).length;
   const nCom = listaCompras().length;
   const nTool = (DB.tools() || []).filter(t => t.status === 'out').length;
   const b = (id, n) => { const e = document.getElementById(id); if (e) { e.textContent = n; e.style.display = n ? 'inline-block' : 'none'; } };
-  b('bdgSep', nSep); b('bdgCompras', nCom); b('bdgTools', nTool);
+  b('bdgSep', nSep); b('bdgCompras', nCom); b('bdgTools', nTool); b('bdgImp', (EST.importacoes() || []).length);
 }
 
 // ── Estoque (tabela)
@@ -2444,16 +2738,19 @@ function renderPainel() {
   const seps = EST.demandas().filter(d => pendentesDaDemanda(d).length);
   const toolsOut = (DB.tools() || []).filter(t => t.status === 'out').length;
   const k = (lbl, val, sub, go, cor) => `<div class="kpi" onclick="nav('${go}')"><div class="kpi-lbl">${lbl}</div><div class="kpi-val" style="color:${cor || 'var(--text)'}">${val}</div><div class="kpi-sub">${sub}</div></div>`;
+  const imps = EST.importacoes() || [];
   el.innerHTML = k('📦 Itens no estoque', itens.length, 'Itens ativos no catálogo', 'insumos') +
-    k('🧺 Separações pendentes', seps.length, seps.length ? 'Obras com material a separar' : 'Nada para separar', 'separacao', seps.length ? 'var(--amber)' : '') +
-    k('🛒 Itens para comprar', comp.length, comp.length ? 'Abaixo do mínimo ou faltando p/ obras' : 'Estoque em dia', 'compras', comp.length ? 'var(--red)' : 'var(--green)') +
-    k('🔧 Ferramentas em uso', toolsOut, 'Fora do almoxarifado agora', 'ferramentas');
+    (pode('separar') ? k('🧺 Separações pendentes', seps.length, seps.length ? 'Obras com material a separar' : 'Nada para separar', 'separacao', seps.length ? 'var(--amber)' : '') : '') +
+    (pode('compras') ? k('🛒 Itens para comprar', comp.length, comp.length ? 'Abaixo do mínimo ou faltando p/ obras' : 'Estoque em dia', 'compras', comp.length ? 'var(--red)' : 'var(--green)') : '') +
+    (pode('importar') ? k('📨 Importações aguardando', imps.length, pode('cadastrar') ? (imps.length ? 'Itens novos para você aprovar' : 'Nada para aprovar') : 'Enviadas para o admin aprovar', 'obras', imps.length ? 'var(--amber)' : '') : '') +
+    (pode('ferramentas') ? k('🔧 Ferramentas em uso', toolsOut, 'Fora do almoxarifado agora', 'ferramentas') : '');
+  document.getElementById('pnSep').closest('.card').style.display = pode('separar') ? 'block' : 'none';
   document.getElementById('pnSep').innerHTML = seps.length === 0 ? '<div style="color:var(--muted);font-size:14px">Nenhuma separação pendente.</div>' :
     seps.map(d => { const o = EST.obras().find(x => x.id === d.id) || { nome: d.id }; const p = pendentesDaDemanda(d);
       return `<div class="hist-item" style="cursor:pointer;margin-bottom:8px" onclick="nav('separacao');abrirSeparacao('${esc(d.id)}')"><div class="hist-dot retirada" style="background:var(--amber)"></div><div class="hist-body"><div class="hist-title">${esc(o.nome)}</div><div class="hist-meta">${p.length} itens a separar · ${d.status === 'parcial' ? 'separação parcial' : 'aguardando'}</div></div></div>`; }).join('');
   const inc = cadastrosIncompletos();
   document.getElementById('pnIncWrap').style.display = inc.length ? 'block' : 'none';
-  document.getElementById('pnInc').innerHTML = inc.map(i => `<div class="hist-item" style="cursor:pointer;margin-bottom:8px" onclick="requireAdmin(()=>editarItem('${esc(i.codigo)}'))"><div class="hist-dot" style="background:var(--amber)"></div><div class="hist-body"><div class="hist-title"><span style="font-family:'DM Mono';color:var(--accent2)">${esc(i.codigo)}</span> ${esc(i.descricao)}</div><div class="hist-meta">Falta: ${[!i.endereco ? 'endereço' : '', !i.minimoDefinido ? 'estoque mínimo' : ''].filter(Boolean).join(' e ')}</div></div></div>`).join('');
+  document.getElementById('pnInc').innerHTML = inc.map(i => `<div class="hist-item" style="cursor:pointer;margin-bottom:8px" onclick="requireAdmin(()=>editarItem('${esc(i.codigo)}'))"><div class="hist-dot" style="background:var(--amber)"></div><div class="hist-body"><div class="hist-title"><span style="font-family:'DM Mono';color:var(--accent2)">${esc(i.codigo)}</span> ${esc(i.descricao)}</div><div class="hist-meta">Falta: ${[!i.endereco ? 'endereço' : (!enderecoValido(i.endereco) ? 'endereço do mapa (hoje: ' + esc(i.endereco) + ')' : ''), !i.minimoDefinido ? 'estoque mínimo' : '', !subcatValida(i) ? 'subcategoria da lista' + (i.subcategoria ? ' (hoje: ' + esc(i.subcategoria) + ')' : '') : ''].filter(Boolean).join(', ')}</div></div></div>`).join('');
   const movs = EST.movs().slice(0, 6);
   document.getElementById('pnMovs').innerHTML = movs.length === 0 ? '<div style="color:var(--muted);font-size:14px">Nenhuma movimentação ainda.</div>' :
     movs.map(m => `<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px"><span><span class="cod" style="font-family:'DM Mono';color:var(--accent2)">${esc(m.itemId)}</span> ${esc(m.descricao)}</span><span style="white-space:nowrap;color:${m.tipo === 'saida' ? 'var(--red)' : 'var(--green)'}">${m.tipo === 'saida' ? '−' : m.tipo === 'ajuste' ? '±' : '+'}${fq(Math.abs(m.qtd))} ${esc(m.unidade)}</span></div>`).join('');
@@ -2503,15 +2800,14 @@ function renderSeparacaoDetalhe() {
         <td class="num"><input class="sep-qtd" type="number" min="0" step="any" value="${l.qtd}" onchange="qtdSep(${i},this.value)"> ${esc(l.unidade)}</td></tr>`; }).join('')}
     </tbody></table></div>
     <div class="card no-print" style="margin-top:18px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">
-      <div style="flex:1;min-width:220px"><div style="font-size:13px;color:var(--muted);margin-bottom:6px">Quem separou</div><select id="sepResp" style="width:100%;padding:10px;border:1px solid var(--border2);border-radius:10px;font-family:'DM Sans';font-size:14px"><option value="">Escolha...</option>${DB.emps().map(e => `<option>${esc(e.name)}</option>`).join('')}</select></div>
+      <div style="flex:1;min-width:220px;color:var(--muted);font-size:14px">Separação registrada por <b style="color:var(--text)">${esc(window.currentUserNome())}</b></div>
       <button class="btn btn-success" style="width:auto;padding:14px 26px" ${marcados ? '' : 'disabled'} onclick="finalizarSeparacao()">✅ Confirmar separação (${marcados} de ${L.length} itens)</button>
     </div>`;
 }
 function marcarSep(i, v) { sepObraAberta.linhas[i].ok = v; renderSeparacaoDetalhe(); }
 function qtdSep(i, v) { const l = sepObraAberta.linhas[i]; let q = parseFloat(v) || 0; if (q > l.pendente) { q = l.pendente; showToast('⚠️ Não pode separar mais do que o pedido'); } l.qtd = Math.max(0, q); renderSeparacaoDetalhe(); }
 async function finalizarSeparacao() {
-  const resp = document.getElementById('sepResp').value;
-  if (!resp) { showToast('⚠️ Escolha quem separou'); return; }
+  const resp = window.currentUserNome();
   const d = EST.demandas().find(x => x.id === sepObraAberta.id); if (!d) return;
   const o = EST.obras().find(x => x.id === d.id) || { nome: d.id };
   const marcadas = sepObraAberta.linhas.filter(l => l.ok && l.qtd > 0);
@@ -2519,7 +2815,7 @@ async function finalizarSeparacao() {
   showConfirm('🧺', 'Confirmar separação?', marcadas.length + ' itens vão sair do estoque para ' + o.nome + '.' + (faltando ? ' ' + faltando + ' itens ficam pendentes para uma próxima separação.' : ' A obra fica com a separação completa.'), async () => {
     const separado = { ...(d.separado || {}) }; let feitos = 0, erro = null;
     for (const l of marcadas) {
-      try { await EST.movimentar(l.itemId, 'saida', l.qtd, { por: resp, obraId: d.id, obraNome: o.nome, obs: 'SEPARAÇÃO V' + d.versao });
+      try { await EST.movimentar(l.itemId, 'saida', l.qtd, { obraId: d.id, obraNome: o.nome, obs: 'SEPARAÇÃO V' + d.versao });
         separado[l.itemId] = Math.round(((separado[l.itemId] || 0) + l.qtd) * 1000) / 1000; feitos++; }
       catch (e) { erro = l.itemId + ': ' + (e.message === 'SALDO_INSUFICIENTE' ? 'saldo insuficiente' : e.message); break; }
     }
@@ -2528,6 +2824,57 @@ async function finalizarSeparacao() {
     sepObraAberta = null; renderSeparacao();
     showToast(erro ? '⚠️ Parou em ' + erro + ' · ' + feitos + ' itens baixados' : (completo ? '✅ Separação completa · ' + o.nome : '✅ ' + feitos + ' itens separados · restante fica pendente'));
   });
+}
+
+// ── Importações aguardando aprovação do admin
+function renderImportacoesPendentes() {
+  const el = document.getElementById('impPendentes'); if (!el) return;
+  const L = EST.importacoes() || [];
+  el.innerHTML = L.length === 0 ? '' : `<div class="card" style="border-color:var(--amber)"><h3>📨 Aguardando aprovação do admin (${L.length})</h3>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Obra</th><th>Versão</th><th>Enviado por</th><th>Em</th><th class="num">Itens novos</th><th></th></tr></thead><tbody>
+    ${L.map(x => `<tr><td><b>${esc(x.obra.nome)}</b></td><td>V${x.obra.versao}</td><td>${esc(x.enviadoPor || '')}</td><td>${fmtData(x.enviadoEm)}</td>
+      <td class="num">${x.linhas.filter(l => l.decisao && l.decisao.acao === 'solicitado').length}</td>
+      <td>${pode('cadastrar') ? `<button class="btn-sm" style="border-color:var(--accent2);color:var(--accent2)" onclick="abrirImportacaoPendente('${esc(x.id)}')">Revisar e aprovar</button> <button class="btn-sm del" onclick="descartarImportacao('${esc(x.id)}')">Descartar</button>` : '<span class="tag low">Com o admin</span>'}</td></tr>`).join('')}
+    </tbody></table></div></div>`;
+}
+function abrirImportacaoPendente(id) {
+  const x = (EST.importacoes() || []).find(i => i.id === id); if (!x) return;
+  impState = { obra: x.obra, arquivo: x.arquivo, totalExcel: x.totalExcel, linhas: JSON.parse(JSON.stringify(x.linhas)), pendenteId: id, enviadoPor: x.enviadoPor, enviadoEm: x.enviadoEm };
+  renderImportacao(); document.getElementById('importOverlay').classList.add('open');
+}
+function descartarImportacao(id) {
+  showConfirm('🗑', 'Descartar importação?', 'O projetista precisará importar de novo. Itens já cadastrados continuam no catálogo.', async () => { await EST.removerImportacaoPendente(id); showToast('Importação descartada'); });
+}
+
+// ── Usuários (admin)
+function renderUsuarios() {
+  const el = document.getElementById('usuariosLista'); if (!el) return;
+  const L = [...(EST.usuarios() || [])].sort((a, b) => (a.nome || '').localeCompare(b.nome || ''));
+  const eu = window.currentUserEmail ? window.currentUserEmail() : '';
+  el.innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Nome</th><th>E-mail (login)</th><th>Perfil</th><th>Situação</th><th></th></tr></thead><tbody>` +
+    L.map(u => `<tr><td><b>${esc(u.nome)}</b></td><td style="font-family:'DM Mono';font-size:12px">${esc(u.email)}</td>
+      <td>${u.email === eu ? esc(PERFIS[u.perfil] || u.perfil) : `<select onchange="mudarPerfil('${esc(u.email)}',this.value)" style="padding:6px;border:1px solid var(--border2);border-radius:8px;font-family:'DM Sans'">${Object.entries(PERFIS).map(([k, v]) => `<option value="${k}"${k === u.perfil ? ' selected' : ''}>${v}</option>`).join('')}</select>`}</td>
+      <td>${u.ativo === false ? '<span class="tag zero">Desativado</span>' : '<span class="tag ok">Ativo</span>'}</td>
+      <td>${u.email === eu ? '<span class="imp-meta">(você)</span>' : `<button class="btn-sm ${u.ativo === false ? '' : 'del'}" onclick="ativarUsuario('${esc(u.email)}',${u.ativo === false})">${u.ativo === false ? 'Reativar' : 'Desativar'}</button>`}</td></tr>`).join('') +
+    '</tbody></table></div>';
+}
+async function criarUsuarioUI() {
+  const g = id => document.getElementById(id).value.trim();
+  const nome = g('novoUsuNome').toUpperCase(), email = g('novoUsuEmail').toLowerCase(), senha = document.getElementById('novoUsuSenha').value, perfil = g('novoUsuPerfil');
+  if (!nome || !email || !perfil) { showToast('⚠️ Preencha nome, e-mail e perfil'); return; }
+  if (senha.length < 6) { showToast('⚠️ Senha inicial com pelo menos 6 caracteres'); return; }
+  if ((EST.usuarios() || []).some(u => u.email === email)) { showToast('⚠️ Esse e-mail já tem usuário'); return; }
+  const b = document.getElementById('btnNovoUsu'); b.disabled = true;
+  const r = await window.criarUsuario(nome, email, senha, perfil);
+  b.disabled = false;
+  if (r.erro) { showToast('❌ ' + r.erro); return; }
+  ['novoUsuNome', 'novoUsuEmail', 'novoUsuSenha'].forEach(id => document.getElementById(id).value = '');
+  showToast(r.jaExistia ? '✅ Perfil ligado à conta que já existia (a senha continua a antiga)' : '✅ Usuário criado. Passe o e-mail e a senha inicial para ' + nome);
+}
+async function mudarPerfil(email, perfil) { await window.atualizarUsuario(email, { perfil }); showToast('Perfil alterado para ' + PERFIS[perfil]); }
+function ativarUsuario(email, ativar) {
+  showConfirm(ativar ? '✅' : '⛔', (ativar ? 'Reativar ' : 'Desativar ') + email + '?', ativar ? 'A pessoa volta a acessar o sistema.' : 'A pessoa perde o acesso na hora. O histórico com o nome dela continua.',
+    async () => { await window.atualizarUsuario(email, { ativo: ativar }); });
 }
 
 // ── Compras
@@ -2564,7 +2911,7 @@ async function confirmarPedido() {
   if (!qtd || qtd <= 0) { showToast('⚠️ Informe a quantidade pedida'); return; }
   const ja = (it.pedido && it.pedido.qtd) || 0;
   const pedido = { qtd: Math.round((ja + qtd) * 1000) / 1000, fornecedor: document.getElementById('pedForn').value.trim().toUpperCase(),
-    em: new Date().toISOString(), por: window.currentUserEmail ? window.currentUserEmail() : '' };
+    em: new Date().toISOString(), por: window.currentUserNome() };
   try { await EST.marcarPedido(codigo, pedido); closeModal(); showToast('🛒 Pedido registrado · ' + fq(pedido.qtd) + ' ' + it.unidade + ' a chegar'); }
   catch (e) { showToast('❌ ' + e.message); }
 }
