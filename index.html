@@ -21,7 +21,7 @@ import { initializeApp }                          from "https://www.gstatic.com/
 import { getFirestore, collection, doc,
          onSnapshot, setDoc, addDoc, deleteDoc,
          updateDoc, getDocs, query, orderBy,
-         serverTimestamp, Timestamp }             from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+         serverTimestamp, Timestamp, runTransaction, limit }             from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword,
          signOut, setPersistence, inMemoryPersistence } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
@@ -75,18 +75,12 @@ const toolsCol    = collection(db, 'alm_tools');
 const historyCol  = collection(db, 'alm_history');
 const empsCol     = collection(db, 'alm_emps');
 const catsCol     = collection(db, 'alm_cats');
-const insumosCol  = collection(db, 'alm_insumos');
-const ihistoryCol = collection(db, 'alm_ihistory');
-const icatsCol    = collection(db, 'alm_icats');
 
 // ── Cache local (alimentado pelos listeners) ──
 window._tools    = [];
 window._history  = [];
 window._emps     = [];
 window._cats     = [];
-window._insumos  = [];
-window._ihistory = [];
-window._icats    = [];
 
 // ── DB API exposta globalmente ──
 window.DB = {
@@ -94,27 +88,6 @@ window.DB = {
   history: () => window._history,
   emps:    () => window._emps,
   cats:    () => window._cats,
-  insumos:  () => window._insumos,
-  ihistory: () => window._ihistory,
-  icats:    () => window._icats,
-
-  saveInsumo: async (insumo) => {
-    const { id, ...data } = insumo;
-    await setDoc(doc(db, 'alm_insumos', String(id)), data);
-  },
-  deleteInsumo: async (id) => {
-    await deleteDoc(doc(db, 'alm_insumos', String(id)));
-  },
-  addIHistory: async (entry) => {
-    await addDoc(ihistoryCol, { ...entry, _ts: serverTimestamp() });
-  },
-  clearIHistory: async () => {
-    const snap = await getDocs(ihistoryCol);
-    await Promise.all(snap.docs.map(d => deleteDoc(d.ref)));
-  },
-  saveICats: async (list) => {
-    await setDoc(doc(db, 'alm_icats', 'config'), { list });
-  },
 
   saveTool: async (tool) => {
     const { id, ...data } = tool;
@@ -125,10 +98,6 @@ window.DB = {
   },
   addHistory: async (entry) => {
     await addDoc(historyCol, { ...entry, _ts: serverTimestamp() });
-  },
-  clearHistory: async () => {
-    const snap = await getDocs(historyCol);
-    await Promise.all(snap.docs.map(d => deleteDoc(d.ref)));
   },
   saveEmp: async (emp) => {
     const { id, ...data } = emp;
@@ -142,7 +111,7 @@ window.DB = {
   },
   // ── BACKUP ──
   exportAll: async () => {
-    const names = ['alm_tools','alm_history','alm_emps','alm_cats','alm_insumos','alm_ihistory','alm_icats'];
+    const names = ['alm_tools','alm_history','alm_emps','alm_cats','alm_itens','alm_movs','alm_obras','alm_demandas','alm_config'];
     const ser = v => {
       if (v && typeof v.toMillis === 'function') return { __ts: v.toMillis() };
       if (Array.isArray(v)) return v.map(ser);
@@ -173,6 +142,112 @@ window.DB = {
   },
 };
 
+
+// ══ ESTOQUE (catálogo novo) ══════════════════════════════════════
+// Coleções: alm_itens (catálogo, id = código), alm_movs (movimentações),
+// alm_obras, alm_demandas (id = obra), alm_config/seq (sequência de códigos)
+const itensCol    = collection(db, 'alm_itens');
+const movsCol     = collection(db, 'alm_movs');
+const obrasCol    = collection(db, 'alm_obras');
+const demandasCol = collection(db, 'alm_demandas');
+window._itens = []; window._movs = []; window._obras = []; window._demandas = [];
+
+const quem = () => (auth.currentUser && auth.currentUser.email) || '';
+
+window.EST = {
+  itens:    () => window._itens,
+  movs:     () => window._movs,
+  obras:    () => window._obras,
+  demandas: () => window._demandas,
+
+  // Cria item com código automático (CAT-0000) e registra a contagem inicial
+  criarItem: async (dados, responsavel) => {
+    const cat = dados.categoria;
+    return await runTransaction(db, async tx => {
+      const seqRef = doc(db, 'alm_config', 'seq');
+      const seqSnap = await tx.get(seqRef);
+      const seq = seqSnap.exists() ? seqSnap.data() : {};
+      const n = (seq[cat] || 0) + 1;
+      const codigo = cat + '-' + String(n).padStart(4, '0');
+      const agora = new Date().toISOString();
+      const contagem = Number(dados.contagem) || 0;
+      tx.set(seqRef, { ...seq, [cat]: n });
+      tx.set(doc(db, 'alm_itens', codigo), {
+        codigo, categoria: cat, subcategoria: dados.subcategoria || '',
+        descricao: dados.descricao, unidade: dados.unidade,
+        qtdEmb: Number(dados.qtdEmb) || 1, refs: dados.refs || [],
+        endereco: dados.endereco || '', minimo: Number(dados.minimo) || 0,
+        saldo: contagem, ativo: true, criadoEm: agora, criadoPor: responsavel || quem(), conta: quem()
+      });
+      tx.set(doc(movsCol), {
+        tipo: 'contagem_inicial', itemId: codigo, descricao: dados.descricao, unidade: dados.unidade,
+        qtd: contagem, saldoApos: contagem, por: responsavel || quem(), conta: quem(), em: agora,
+        obs: dados.origem || ''
+      });
+      return codigo;
+    });
+  },
+
+  // Altera dados do item (nunca o saldo, o código ou a categoria)
+  editarItem: async (codigo, campos) => {
+    const permitido = ['subcategoria','descricao','unidade','qtdEmb','refs','endereco','minimo'];
+    const upd = {};
+    permitido.forEach(k => { if (k in campos) upd[k] = campos[k]; });
+    await updateDoc(doc(db, 'alm_itens', codigo), upd);
+  },
+
+  // Entrada / saída / ajuste: o saldo só muda por aqui, dentro de uma transação
+  movimentar: async (codigo, tipo, qtd, info) => {
+    return await runTransaction(db, async tx => {
+      const ref = doc(db, 'alm_itens', codigo);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) throw new Error('ITEM_NAO_ENCONTRADO');
+      const it = snap.data();
+      let novo;
+      if (tipo === 'entrada') novo = it.saldo + qtd;
+      else if (tipo === 'saida') { novo = it.saldo - qtd; if (novo < 0) throw new Error('SALDO_INSUFICIENTE'); }
+      else if (tipo === 'ajuste') novo = qtd; // qtd = quantidade contada
+      else throw new Error('TIPO_INVALIDO');
+      const agora = new Date().toISOString();
+      tx.update(ref, { saldo: novo });
+      tx.set(doc(movsCol), {
+        tipo, itemId: codigo, descricao: it.descricao, unidade: it.unidade,
+        qtd: tipo === 'ajuste' ? (novo - it.saldo) : qtd, saldoAntes: it.saldo, saldoApos: novo,
+        por: (info && info.por) || quem(), conta: quem(), em: agora,
+        obraId: (info && info.obraId) || null, obraNome: (info && info.obraNome) || null,
+        motivo: (info && info.motivo) || '', obs: (info && info.obs) || ''
+      });
+      return novo;
+    });
+  },
+
+  // Grava a obra e a demanda importada (nova versão substitui a anterior)
+  salvarImportacao: async (obra, demanda) => {
+    const agora = new Date().toISOString();
+    await setDoc(doc(db, 'alm_obras', obra.id), { ...obra, atualizadaEm: agora }, { merge: true });
+    await setDoc(doc(db, 'alm_demandas', obra.id), { ...demanda, obraId: obra.id, importadoEm: agora, importadoPor: quem() });
+  },
+};
+
+function startEstoqueListeners() {
+  onSnapshot(itensCol, snap => {
+    window._itens = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (typeof renderEstoque === 'function') renderEstoque();
+  });
+  onSnapshot(query(movsCol, orderBy('em', 'desc'), limit(300)), snap => {
+    window._movs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (typeof renderEstoque === 'function') renderEstoque();
+  });
+  onSnapshot(obrasCol, snap => {
+    window._obras = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (typeof renderEstoque === 'function') renderEstoque();
+  });
+  onSnapshot(demandasCol, snap => {
+    window._demandas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (typeof renderEstoque === 'function') renderEstoque();
+  });
+}
+
 // ── Listeners em tempo real ──
 function startListeners() {
   // Ferramentas
@@ -194,25 +269,8 @@ function startListeners() {
     if (typeof renderAdmin === 'function' && document.getElementById('page-admin').classList.contains('active')) renderAdmin();
   });
 
-  // Insumos
-  onSnapshot(insumosCol, snap => {
-    window._insumos = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    if (typeof renderInsumos === 'function') renderInsumos();
-    if (typeof renderAdminInsumos === 'function' && document.getElementById('page-admin').classList.contains('active')) renderAdminInsumos();
-  });
-
-  // Histórico Insumos
-  onSnapshot(query(ihistoryCol, orderBy('at', 'asc')), snap => {
-    window._ihistory = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    if (typeof renderIHistory === 'function' && document.getElementById('page-admin').classList.contains('active')) renderIHistory();
-  });
-
-  // Categorias Insumos
-  onSnapshot(doc(db, 'alm_icats', 'config'), snap => {
-    window._icats = snap.exists() ? (snap.data().list || []) : [];
-    if (typeof renderAdminICats === 'function') renderAdminICats();
-    if (typeof renderICatChips  === 'function') renderICatChips();
-  });
+  // Estoque (catálogo novo)
+  startEstoqueListeners();
 
   // Categorias Ferramentas
   onSnapshot(doc(db, 'alm_cats', 'config'), snap => {
@@ -323,6 +381,25 @@ window.showLoadingOverlay = showLoadingOverlay;
   }
   @keyframes spin { to { transform:rotate(360deg); } }
   .load-msg { font-size:13px; color:var(--muted); letter-spacing:.1em; }
+
+  /* ESTOQUE */
+  .est-card { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:14px; cursor:pointer; position:relative; overflow:hidden; transition:all .2s; }
+  .est-card::before { content:''; position:absolute; top:0; left:0; right:0; height:2px; background:var(--green); }
+  .est-card.low::before { background:#f0a500; } .est-card.zero::before { background:var(--red); }
+  .est-card:hover { background:var(--surface2); }
+  .est-cod { font-family:'DM Mono',monospace; font-size:11px; color:var(--accent2); letter-spacing:.05em; }
+  .est-saldo { font-size:26px; font-weight:300; margin-top:6px; line-height:1; }
+  .est-desc { font-size:12px; font-weight:600; margin-top:8px; line-height:1.35; }
+  .est-end { font-size:10px; color:var(--muted); margin-top:4px; }
+  .imp-row { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px; }
+  .imp-row.ok { border-left:3px solid var(--green); } .imp-row.pend { border-left:3px solid #f0a500; } .imp-row.exc { border-left:3px solid var(--red); opacity:.75; }
+  .imp-top { display:flex; justify-content:space-between; gap:10px; align-items:flex-start; }
+  .imp-nome { font-size:13px; font-weight:600; word-break:break-word; }
+  .imp-qtd { font-family:'DM Mono',monospace; font-size:13px; white-space:nowrap; }
+  .imp-meta { font-size:11px; color:var(--muted); margin-top:4px; }
+  .imp-acoes { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; align-items:center; }
+  .imp-acoes select { background:var(--bg2); border:1px solid var(--border); color:var(--text); padding:6px 8px; border-radius:8px; font-family:'DM Sans'; font-size:12px; max-width:100%; }
+  .imp-pill { padding:3px 10px; border-radius:20px; font-size:11px; font-weight:600; background:var(--surface2); color:var(--text2); }
 
   /* LOGIN */
   #loginScreen {
@@ -613,7 +690,7 @@ window.showLoadingOverlay = showLoadingOverlay;
 
   <div class="tabs">
     <div class="tab active" id="tabFerramentas" onclick="showTab('ferramentas')">🔧 FERRAMENTAS</div>
-    <div class="tab" id="tabInsumos" style="display:none" onclick="showTab('insumos')">📦 INSUMOS</div>
+    <div class="tab" id="tabInsumos" style="display:none" onclick="showTab('insumos')">📦 ESTOQUE</div>
   </div>
 
   <!-- FERRAMENTAS -->
@@ -639,27 +716,23 @@ window.showLoadingOverlay = showLoadingOverlay;
     <div class="grid" id="toolsGrid"></div>
   </div>
 
-  <!-- INSUMOS -->
+  <!-- ESTOQUE (catálogo novo) -->
   <div class="page" id="page-insumos">
-    <div class="sec-title">Estoque de insumos</div>
+    <div class="sec-title">Estoque</div>
     <div class="search-bar">
-      <input type="text" id="searchInsumo" placeholder="🔍 BUSCAR INSUMO..." oninput="renderInsumos()">
-      <select id="filterICat" onchange="renderInsumos()" style="background:var(--surface);border:1px solid var(--border);color:var(--text);padding:10px 14px;border-radius:10px;font-family:'DM Sans';font-size:14px;outline:none;flex:1;min-width:140px"><option value="">TODAS AS CATEGORIAS</option></select>
+      <input type="text" id="searchEstoque" placeholder="🔍 BUSCAR POR CÓDIGO, DESCRIÇÃO OU ENDEREÇO..." oninput="renderEstoque()">
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px;align-items:center">
-      <div class="chip active" data-ifilter="all" onclick="setIFilter(this)">TODOS</div>
-      <div class="chip" data-ifilter="low" onclick="setIFilter(this)">⚠️ ESTOQUE BAIXO</div>
-      <div class="chip" data-ifilter="ok" onclick="setIFilter(this)">✅ OK</div>
-      <div style="margin-left:auto;display:flex;align-items:center;gap:6px">
-        <span style="font-size:11px;color:var(--muted)">ORDENAR:</span>
-        <select id="sortInsumos" onchange="renderInsumos()" style="background:var(--surface);border:1px solid var(--border);color:var(--text);padding:6px 10px;border-radius:8px;font-family:'DM Sans';font-size:12px;outline:none;text-transform:uppercase">
-          <option value="name">A→Z NOME</option>
-          <option value="cat">CATEGORIA</option>
-          <option value="low">ESTOQUE BAIXO</option>
-        </select>
-      </div>
+      <div class="chip active" data-efilter="all" onclick="setEFilter(this)">TODOS</div>
+      <div class="chip" data-efilter="low" onclick="setEFilter(this)">⚠️ ESTOQUE BAIXO</div>
+      <div class="chip" data-efilter="FER" onclick="setEFilter(this)">FER</div>
+      <div class="chip" data-efilter="PUX" onclick="setEFilter(this)">PUX</div>
+      <div class="chip" data-efilter="FIT" onclick="setEFilter(this)">FIT</div>
+      <div class="chip" data-efilter="ILU" onclick="setEFilter(this)">ILU</div>
+      <div class="chip" data-efilter="CHA" onclick="setEFilter(this)">CHA</div>
+      <div class="chip" data-efilter="CON" onclick="setEFilter(this)">CON</div>
     </div>
-    <div class="grid" id="insumosGrid"></div>
+    <div class="grid" id="estoqueGrid"></div>
   </div>
 
   <!-- ADMIN -->
@@ -718,36 +791,26 @@ window.showLoadingOverlay = showLoadingOverlay;
         <div class="chip" data-hf="devolucao" onclick="setHFilter(this)">DEVOLUÇÕES</div>
       </div>
     </div>
-    <div class="history-list" id="historyList" style="margin-bottom:24px"></div>
+    <div class="history-list" id="historyList" style="margin-bottom:12px"></div>
+    <button class="btn btn-ghost" style="margin-bottom:24px" onclick="exportCSV()">📥 EXPORTAR HISTÓRICO DE FERRAMENTAS (CSV)</button>
     <div class="divider"></div>
 
 
-    <!-- Insumos Admin -->
+    <!-- ESTOQUE (Admin) -->
     <div class="divider"></div>
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
-      <div style="font-size:15px;font-weight:600;color:var(--text)">📦 INSUMOS</div>
-      <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="openAddInsumo()">+ Novo</button>
+    <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:14px">📦 ESTOQUE</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px">
+      <button class="btn btn-primary" style="flex:1;min-width:200px;margin-top:0" onclick="document.getElementById('tsFile').click()">📥 IMPORTAR PROJETO TOPSOLID</button>
+      <button class="btn btn-ghost" style="flex:1;min-width:160px;margin-top:0" onclick="abrirCadastroItem()">+ CADASTRAR ITEM</button>
+      <input type="file" id="tsFile" accept=".xlsx,.xls" style="display:none" onchange="importarTopSolid(this)">
     </div>
-    <div style="margin-bottom:12px;display:flex;align-items:center;gap:10px">
-      <div style="font-size:13px;font-weight:600;color:var(--text)">CATEGORIAS DE INSUMOS</div>
-      <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="openAddICat()">+ NOVA</button>
-    </div>
-    <div id="adminICatList" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px"></div>
-    <div class="tool-list-admin" id="adminInsumoList"></div>
-    <div class="divider"></div>
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
-      <div style="font-size:15px;font-weight:600;color:var(--text)">HISTÓRICO DE INSUMOS</div>
-      <div style="display:flex;gap:8px">
-        <div class="chip active" data-ihf="all" onclick="setIHFilter(this)">TODOS</div>
-        <div class="chip" data-ihf="entrada" onclick="setIHFilter(this)">ENTRADAS</div>
-        <div class="chip" data-ihf="saida" onclick="setIHFilter(this)">SAÍDAS</div>
-      </div>
-    </div>
-    <div class="history-list" id="ihistoryList" style="margin-bottom:24px"></div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap">
-      <button class="btn btn-ghost" style="flex:1;min-width:140px" onclick="exportCSV()">📥 EXPORTAR CSV</button>
-      <button class="btn btn-ghost" style="flex:1;min-width:140px;color:var(--red);border-color:var(--red)" onclick="clearHistory()">🗑 LIMPAR HISTÓRICO</button>
-    </div>
+    <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:10px">OBRAS IMPORTADAS</div>
+    <div class="history-list" id="adminObrasList" style="margin-bottom:20px"></div>
+    <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:10px">CATÁLOGO</div>
+    <div class="history-list" id="adminItensList" style="margin-bottom:20px"></div>
+    <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:10px">MOVIMENTAÇÕES DE ESTOQUE</div>
+    <div class="history-list" id="movsList" style="margin-bottom:12px"></div>
+    <button class="btn btn-ghost" onclick="exportMovsCSV()">📥 EXPORTAR MOVIMENTAÇÕES (CSV)</button>
     <div class="divider"></div>
 
     <!-- Alertas -->
@@ -772,80 +835,7 @@ window.showLoadingOverlay = showLoadingOverlay;
 </div>
 
 <!-- MODAL: INSUMO MOVIMENTAÇÃO -->
-<div class="overlay" id="insumoActionOverlay">
-  <div class="modal">
-    <div class="modal-handle"></div>
-    <div class="modal-title" id="insumoModalTitle">Registrar Entrada</div>
-    <div class="modal-tool-name" id="insumoModalName"></div>
-    <div id="insumoSaldoInfo" style="background:var(--bg2);border-radius:10px;padding:12px 14px;margin-bottom:16px;display:flex;align-items:center;gap:12px">
-      <div>
-        <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em">SALDO ATUAL</div>
-        <div id="insumoSaldoAtual" style="font-size:28px;font-weight:300;color:var(--text)">0</div>
-      </div>
-      <div id="insumoUnitLabel" style="font-size:16px;color:var(--muted)">UN</div>
-    </div>
-    <div class="form-group">
-      <label id="insumoQtdLabel">Quantidade de entrada</label>
-      <input type="number" id="inputInsumoQtd" min="0.001" step="0.001" placeholder="0" style="background:var(--bg2);border:1px solid var(--border);color:var(--text);padding:12px 14px;border-radius:10px;font-family:'DM Sans';font-size:20px;outline:none;width:100%;transition:border-color .2s">
-    </div>
-    <div class="form-group">
-      <label>Responsável</label>
-      <div class="emp-grid" id="empGridInsumo"></div>
-      <div class="emp-name-input-wrap"><input type="text" id="inputInsumoNome" placeholder="Ou digite o nome..." autocomplete="off" oninput="clearIEmpSelection()"></div>
-    </div>
-    <div class="form-group">
-      <label>Observação (opcional)</label>
-      <textarea id="inputInsumoObs" rows="2" placeholder="Ex: NF 1234, fornecedor XYZ"></textarea>
-    </div>
-    <button class="btn btn-primary" id="btnConfirmarInsumo" onclick="confirmarMovInsumo()">✅ Confirmar</button>
-    <button class="btn btn-ghost" style="margin-top:8px" onclick="closeModal()">Cancelar</button>
-  </div>
-</div>
-
 <!-- MODAL: NOVO INSUMO -->
-<div class="overlay" id="addInsumoOverlay">
-  <div class="modal">
-    <div class="modal-handle"></div>
-    <div class="modal-title" id="addInsumoTitle">Novo Insumo</div>
-    <div class="form-group"><label>Nome do insumo</label><input type="text" id="newInsumoName" placeholder="Ex: Cola PVA, Parafuso 3/8, Tinta Branca"></div>
-    <div class="form-group">
-      <label>Categoria</label>
-      <div id="icatChipsAdmin" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px"></div>
-      <input type="text" id="newInsumoCat" placeholder="Ou digite uma nova categoria...">
-    </div>
-    <div class="form-group">
-      <label>Unidade de medida</label>
-      <div class="radio-group" style="flex-wrap:wrap">
-        <div class="radio-btn selected" data-unit="UN" onclick="selectUnit(this)">UN</div>
-        <div class="radio-btn" data-unit="KG" onclick="selectUnit(this)">KG</div>
-        <div class="radio-btn" data-unit="L" onclick="selectUnit(this)">L</div>
-        <div class="radio-btn" data-unit="m" onclick="selectUnit(this)">m</div>
-        <div class="radio-btn" data-unit="m²" onclick="selectUnit(this)">m²</div>
-        <div class="radio-btn" data-unit="cx" onclick="selectUnit(this)">cx</div>
-      </div>
-    </div>
-    <div class="form-group">
-      <label>Estoque mínimo (alerta)</label>
-      <input type="number" id="newInsumoMin" min="0" step="0.01" placeholder="Ex: 5" style="background:var(--bg2);border:1px solid var(--border);color:var(--text);padding:12px 14px;border-radius:10px;font-family:'DM Sans';font-size:15px;outline:none;width:100%">
-    </div>
-    <div class="form-group"><label>Saldo inicial</label><input type="number" id="newInsumoSaldo" min="0" step="0.001" placeholder="0" style="background:var(--bg2);border:1px solid var(--border);color:var(--text);padding:12px 14px;border-radius:10px;font-family:'DM Sans';font-size:15px;outline:none;width:100%"></div>
-    <div class="form-group"><label>Observações</label><textarea id="newInsumoObs" rows="2" placeholder="Ex: marca preferida, fornecedor..."></textarea></div>
-    <button class="btn btn-primary" onclick="saveInsumo()">Salvar Insumo</button>
-    <button class="btn btn-ghost" style="margin-top:8px" onclick="closeModal()">Cancelar</button>
-  </div>
-</div>
-
-<!-- MODAL: NOVA CATEGORIA INSUMO -->
-<div class="overlay" id="addICatOverlay">
-  <div class="modal">
-    <div class="modal-handle"></div>
-    <div class="modal-title">NOVA CATEGORIA DE INSUMO</div>
-    <div class="form-group"><label>NOME</label><input type="text" id="newICatName" placeholder="EX: COLA, FIXAÇÃO, TINTAS..."></div>
-    <button class="btn btn-primary" onclick="saveICat()">SALVAR</button>
-    <button class="btn btn-ghost" style="margin-top:8px" onclick="closeModal()">CANCELAR</button>
-  </div>
-</div>
-
 <!-- MODAL: RETIRADA / DEVOLUÇÃO -->
 <div class="overlay" id="actionOverlay">
   <div class="modal">
@@ -961,7 +951,93 @@ window.showLoadingOverlay = showLoadingOverlay;
 </div>
 
 <!-- MODAL: CONFIRMAÇÃO -->
-<div class="overlay" id="confirmOverlay">
+<!-- MODAL: MOVIMENTAÇÃO DE ESTOQUE -->
+<div class="overlay" id="movOverlay">
+  <div class="modal">
+    <div class="modal-handle"></div>
+    <div class="modal-title" id="movTitle">Registrar</div>
+    <div class="modal-tool-name" id="movItemNome"></div>
+    <div class="modal-info" id="movItemInfo"></div>
+    <div style="display:flex;gap:8px;margin-bottom:14px">
+      <div class="radio-btn" data-mtipo="entrada" onclick="setMovTipo('entrada')">📥 ENTRADA</div>
+      <div class="radio-btn" data-mtipo="saida" onclick="setMovTipo('saida')">📤 SAÍDA</div>
+    </div>
+    <div class="form-group"><label id="movQtdLabel">Quantidade</label><input type="number" id="movQtd" min="0" step="any" placeholder="0"></div>
+    <div class="form-group" id="movCaixaWrap" style="display:none"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="movEmCaixas" style="width:auto" onchange="atualizarMovQtdLabel()"> <span id="movCaixaTxt">LANÇAR EM CAIXAS</span></label></div>
+    <div class="form-group" id="movDestinoWrap"><label>Destino</label><select id="movDestino"></select></div>
+    <div class="form-group"><label>Responsável</label><div class="emp-grid" id="movEmpGrid"></div></div>
+    <div class="form-group"><label>Observação</label><input type="text" id="movObs" placeholder="EX: NF 1234"></div>
+    <button class="btn btn-primary" id="btnMovOk" onclick="confirmarMov()">Confirmar</button>
+    <button class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+  </div>
+</div>
+
+<!-- MODAL: CADASTRO / EDIÇÃO DE ITEM -->
+<div class="overlay" id="itemOverlay">
+  <div class="modal">
+    <div class="modal-handle"></div>
+    <div class="modal-title" id="itemTitle">Cadastrar item</div>
+    <div class="modal-info" id="itemOrigem"></div>
+    <div class="form-group"><label>Categoria</label><select id="itemCat">
+      <option value="FER">FER · FERRAGENS</option><option value="PUX">PUX · PUXADORES E PERFIS</option>
+      <option value="FIT">FIT · FITAS DE BORDA</option><option value="ILU">ILU · ILUMINAÇÃO</option>
+      <option value="CHA">CHA · CHAPAS</option><option value="CON">CON · CONSUMÍVEIS</option></select></div>
+    <div class="form-group"><label>Subcategoria</label><input type="text" id="itemSub" list="subcatList" placeholder="EX: DOBRADIÇA, CORREDIÇA, PARAFUSO"><datalist id="subcatList"></datalist></div>
+    <div class="form-group"><label>Descrição padrão (produto + medida + variação + marca)</label><input type="text" id="itemDesc" placeholder="EX: CORREDIÇA OCULTA GT3 SYNCRO 500 MM – HÄFELE"></div>
+    <div style="display:flex;gap:10px">
+      <div class="form-group" style="flex:1"><label>Unidade de estoque</label><select id="itemUn"><option>UN</option><option>PAR</option><option>M</option></select></div>
+      <div class="form-group" style="flex:1"><label>Qtd por embalagem</label><input type="number" id="itemEmb" min="1" step="1" placeholder="1"></div>
+    </div>
+    <div style="display:flex;gap:10px">
+      <div class="form-group" style="flex:1"><label>Fabricante</label><input type="text" id="itemFab" placeholder="EX: HÄFELE"></div>
+      <div class="form-group" style="flex:1"><label>Ref. do fabricante</label><input type="text" id="itemRef" placeholder="EX: MZ-580310-00"></div>
+    </div>
+    <div style="display:flex;gap:10px">
+      <div class="form-group" style="flex:1"><label>Endereço</label><input type="text" id="itemEnd" placeholder="EX: ALM-01-E02-P03"></div>
+      <div class="form-group" style="flex:1"><label>Estoque mínimo</label><input type="number" id="itemMin" min="0" step="any" placeholder="0"></div>
+    </div>
+    <div class="form-group" id="itemContagemWrap"><label>Contagem física agora (obrigatória)</label><input type="number" id="itemContagem" min="0" step="any" placeholder="CONTE NA PRATELEIRA"></div>
+    <button class="btn btn-primary" id="btnItemOk" onclick="salvarItem()">Cadastrar e gerar código</button>
+    <div id="itemAjusteWrap" style="display:none">
+      <div class="divider"></div>
+      <div style="font-size:13px;font-weight:600;margin-bottom:8px">AJUSTE DE INVENTÁRIO</div>
+      <div class="modal-info" id="itemSaldoInfo"></div>
+      <div style="display:flex;gap:10px">
+        <div class="form-group" style="flex:1"><label>Quantidade contada</label><input type="number" id="ajusteQtd" min="0" step="any"></div>
+        <div class="form-group" style="flex:2"><label>Motivo</label><select id="ajusteMotivo"><option value="">ESCOLHA...</option><option>INVENTÁRIO / CONTAGEM</option><option>PERDA</option><option>AVARIA</option><option>ERRO DE LANÇAMENTO</option></select></div>
+      </div>
+      <button class="btn btn-ghost" onclick="ajustarSaldo()">⚖️ AJUSTAR SALDO</button>
+    </div>
+    <button class="btn btn-ghost" onclick="cancelarItem()">Cancelar</button>
+  </div>
+</div>
+
+<!-- MODAL: REVISÃO DA IMPORTAÇÃO -->
+<div class="overlay" id="importOverlay">
+  <div class="modal" style="max-width:900px">
+    <div class="modal-handle"></div>
+    <div class="modal-title">Revisão da importação</div>
+    <div class="modal-info" id="impObra"></div>
+    <div id="impResumo" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"></div>
+    <div id="impLista" class="history-list"></div>
+    <button class="btn btn-primary" id="btnImpOk" onclick="confirmarImportacao()" disabled>Confirmar demanda da obra</button>
+    <button class="btn btn-ghost" onclick="cancelarImportacao()">Cancelar importação</button>
+  </div>
+</div>
+
+<!-- MODAL: DEMANDA DA OBRA -->
+<div class="overlay" id="demandaOverlay">
+  <div class="modal" style="max-width:900px">
+    <div class="modal-handle"></div>
+    <div class="modal-title" id="demTitulo">Demanda</div>
+    <div class="modal-info" id="demInfo"></div>
+    <div id="demLista" class="history-list"></div>
+    <div id="demCorrecoes"></div>
+    <button class="btn btn-ghost" onclick="closeModal()">Fechar</button>
+  </div>
+</div>
+
+<div class="overlay" id="confirmOverlay" style="z-index:700">
   <div class="modal" style="max-width:380px;text-align:center">
     <div class="modal-handle"></div>
     <div style="font-size:32px;margin-bottom:12px" id="confirmIcon">🗑</div>
@@ -1009,7 +1085,6 @@ function initApp() {
   setInterval(updateClock, 1000);
   // Inicializa categorias se vazio
   if ((window._cats || []).length === 0) DB.saveCats(DEFAULT_CATS);
-  if ((window._icats || []).length === 0) DB.saveICats(DEFAULT_ICATS);
 }
 
 // ── CLOCK ─────────────────────────────────────────────────────────
@@ -1064,7 +1139,7 @@ function resetLockTimer() { clearTimeout(lockTimer); lockTimer = setTimeout(goLo
 function goLock() {
   document.getElementById('lockScreen').style.display = 'flex';
   document.getElementById('app').style.display = 'none';
-  closeModal(); pendingAction = null; currentFilter = 'all'; currentInsumoAction = null;
+  closeModal(); pendingAction = null; currentFilter = 'all'; estPendingTipo = null; impState = null;
   showLockStep1();
 }
 document.addEventListener('touchstart', resetLockTimer);
@@ -1088,9 +1163,9 @@ function showTab(tab) {
     if (tF) { tF.style.display = tab==='ferramentas' ? 'block' : 'none'; tF.classList.toggle('active', tab==='ferramentas'); }
     if (tI) { tI.style.display = tab==='insumos' ? 'block' : 'none'; tI.classList.toggle('active', tab==='insumos'); }
   }
-  if(tab==='admin') { renderAdmin(); renderHistory(); renderAdminInsumos(); renderIHistory(); }
+  if(tab==='admin') { renderAdmin(); renderHistory(); renderAdminObras(); renderAdminItens(); renderMovs(); }
   if(tab==='ferramentas') renderTools();
-  if(tab==='insumos') renderInsumos();
+  if(tab==='insumos') renderEstoqueGrid();
 }
 
 // ── TOOL CARD ─────────────────────────────────────────────────────
@@ -1311,7 +1386,6 @@ function renderAdmin() {
         </div>
       </div>`).join('');
   renderAdminCats();
-  renderAdminInsumos();
   document.getElementById('adminEmpList').innerHTML = emps.length===0
     ? '<div class="empty" style="padding:20px"><div class="e-icon">👷</div><p>Nenhum funcionário</p></div>'
     : emps.map(e=>`
@@ -1541,12 +1615,6 @@ function importBackupFile(input){
   r.readAsText(f);
 }
 
-function clearHistory(){
-  showConfirm('📋','Limpar histórico?','Todo o registro de movimentações será apagado.',async()=>{
-    await DB.clearHistory();showToast('🗑 Histórico limpo');
-  });
-}
-
 // ── HELPERS ───────────────────────────────────────────────────────
 function showInUseInfo(name,by,dest){
   showConfirm('🔴',name.toUpperCase(),'ITEM EM USO POR: '+by.toUpperCase()+(dest?' — '+dest.toUpperCase():''),()=>{});
@@ -1598,319 +1666,535 @@ function testAlertWhatsapp(){
 }
 
 
-// ── INSUMOS STATE ─────────────────────────────────────────────────
-let currentIFilter  = 'all';
-let currentIHFilter = 'all';
-let currentInsumoId = null;
-let currentInsumoAction = null; // 'entrada' | 'saida'
-let currentUnit     = 'UN';
-let editingInsumoId = null;
-let selectedIEmpName = '';
+// ══ IMPORTAÇÃO TOPSOLID: leitura e limpeza (sem acesso ao banco) ══
+const TS = (() => {
+  const norm = s => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim();
+  const num = v => { if (v == null || v === '') return 0; if (typeof v === 'number') return v; const n = parseFloat(String(v).replace(',', '.')); return isNaN(n) ? 0 : n; };
+  const COD_RE = /\b([A-Z]{3}-\d{4})\b/;
+  const SUBPECA_RE = /(^3D-|_STP\b|PARTBODY|KUGELKAEFIG|LAEUFER|DIN[_ ]\d|ISO[-_ ]\d|_[A-Z]{4,}$)/;
+  const AMBIENTE_RE = /^(PAREDE|GRANITO|CUBA|TOMADA|REGISTRO|TUBULA|FACHO|RODAP|SOCULO|RIPA|PLANA|FRONTAL)/;
 
-const DEFAULT_ICATS = ['🧴 Colas e Adesivos','🔩 Fixação','🎨 Tintas e Vernizes','🪵 Madeira','🧱 Acabamentos','🧹 Limpeza','⚙️ Geral'];
-
-function getICats() {
-  const saved = window._icats || [];
-  return saved.length > 0 ? saved : DEFAULT_ICATS;
-}
-
-// ── LOCK INSUMOS ──────────────────────────────────────────────────
-
-function quickActionInsumo(action) {
-  currentInsumoAction = action;
-  unlockApp(null, 'insumos');
-  setTimeout(() => {
-    if (action === 'entrada') showToast('📥 Selecione o insumo para dar entrada');
-    else showToast('📤 Selecione o insumo para registrar saída');
-  }, 100);
-}
-
-// ── RENDER INSUMOS ────────────────────────────────────────────────
-function renderInsumos() {
-  const insumos = DB.insumos();
-  const search  = (document.getElementById('searchInsumo')||{value:''}).value.toLowerCase();
-  const sel     = document.getElementById('filterICat');
-  const cat     = sel ? sel.value : '';
-  const sort    = (document.getElementById('sortInsumos')||{value:'name'}).value;
-
-  // Rebuild category dropdown from actual data preserving selection
-  if (sel) {
-    const prev = sel.value;
-    const allCats = [...new Set(insumos.map(i=>i.category).filter(Boolean))].sort();
-    sel.innerHTML = '<option value="">TODAS AS CATEGORIAS</option>';
-    allCats.forEach(c => { const o=document.createElement('option'); o.value=c; o.textContent=c; if(c===prev) o.selected=true; sel.appendChild(o); });
+  // Nome exato primeiro; depois começo do nome (só para nomes longos, para "REF" não pegar "REFERENCIA")
+  function colIndex(header, ...nomes) {
+    const h = header.map(norm);
+    for (const n of nomes) { const i = h.indexOf(n); if (i >= 0) return i; }
+    for (const n of nomes) { if (n.length < 6) continue; const i = h.findIndex(x => x.startsWith(n)); if (i >= 0) return i; }
+    return -1;
   }
 
-  let filtered = insumos.filter(i => {
-    const ms  = (i.name||'').toLowerCase().includes(search);
-    const mc  = !cat || i.category === cat;
-    const low = i.minStock > 0 && i.saldo <= i.minStock;
-    const noStock = i.saldo <= 0;
-    const mf  = currentIFilter === 'all'
-      || (currentIFilter === 'low' ? (low || noStock) : (!low && !noStock));
-    return ms && mc && mf;
-  });
+  // rows: matriz (1ª linha = cabeçalho)
+  function parse(rows) {
+    if (!rows || rows.length < 2) throw new Error('Planilha vazia.');
+    const H = rows[0];
+    const c = {
+      projeto: colIndex(H, 'PROJETO'),
+      ref: colIndex(H, 'REFERENCIA_DA_MONTAGEM', 'REFERENCIA'),
+      desig: colIndex(H, 'DESIGNACAO'),
+      qtd: colIndex(H, 'CONTADOR', 'QUANTIDADE', 'QTD'),
+      dim: colIndex(H, 'DIMENSAO_TOTAL'),
+      fita: colIndex(H, 'FITA_DE_BORDA'),
+      tipo: colIndex(H, 'TIPO_DE_PECA', 'TIPO'),
+      codigo: colIndex(H, 'CODIGO_ALMOX', 'CODIGO'),
+      fabricante: colIndex(H, 'FABRICANTE'),
+      refFab: colIndex(H, 'REF_FABRICANTE', 'REF_FAB', 'REF'),
+    };
+    if (c.desig < 0 || c.qtd < 0) throw new Error('Não encontrei as colunas DESIGNAÇÃO e CONTADOR. Confira se é a exportação do TopSolid.');
+    const get = (r, i) => (i >= 0 ? r[i] : null);
 
-  // Sort
-  filtered.sort((a,b) => {
-    if(sort==='cat') return (a.category||'').localeCompare(b.category||'') || (a.name||'').localeCompare(b.name||'');
-    if(sort==='low') {
-      const aLow = a.minStock>0 && a.saldo<=a.minStock ? 0 : 1;
-      const bLow = b.minStock>0 && b.saldo<=b.minStock ? 0 : 1;
-      return aLow-bLow || (a.name||'').localeCompare(b.name||'');
+    const corpo = rows.slice(1).filter(r => r && r.some(v => v !== null && v !== ''));
+    const projetoRaw = String(get(corpo[0] || [], c.projeto) || '').trim();
+    const cliente = String(get(corpo[0] || [], c.ref) || '').trim();
+    const mV = projetoRaw.match(/^(.*?)\s+V(\d+)$/i);
+    const ambiente = mV ? mV[1].trim() : projetoRaw;
+    const versao = mV ? parseInt(mV[2], 10) : 1;
+    const obraId = norm(cliente + '__' + ambiente).replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'SEM-NOME';
+    const obra = { id: obraId, cliente, ambiente, versao, nome: (ambiente + ' – ' + cliente).trim() };
+
+    const mapa = new Map();
+    const add = (chave, dados) => {
+      const k = chave + '|' + dados.unidade;
+      if (!mapa.has(k)) mapa.set(k, { chave, qtd: 0, linhasOrigem: 0, ...dados, qtd: 0 });
+      const l = mapa.get(k); l.qtd += dados.qtd; l.linhasOrigem += 1;
+    };
+
+    for (const r of corpo) {
+      const bruto = String(get(r, c.desig) || '').trim();
+      const qtd = num(get(r, c.qtd));
+      const tipo = norm(get(r, c.tipo));
+      const fita = String(get(r, c.fita) || '').trim();
+      const codCol = norm(get(r, c.codigo));
+      const fab = String(get(r, c.fabricante) || '').trim();
+      const refCol = String(get(r, c.refFab) || '').trim();
+
+      // Fita de borda: soma a metragem (DIMENSÃO_TOTAL em mm) por tipo de fita
+      if (fita && tipo.includes('FITA')) {
+        const metros = num(get(r, c.dim)) / 1000;
+        add(fita.toUpperCase(), { qtd: Math.round(metros * 100) / 100, unidade: 'M', tipoPeca: 'FITA DE BORDA', bruto: fita, regra: 'Metragem de fita (mm → m)' });
+        continue;
+      }
+      // Limpeza: tira o número de instância "1015@" e sufixos ";PARTBODY"
+      let limpo = bruto.replace(/^\d+@/, '').split(';')[0].trim();
+      const sub = SUBPECA_RE.test(norm(bruto));
+      // Perfil cortado em medidas: soma em metros
+      const mPerfil = norm(limpo).startsWith('PERFIL') ? limpo.match(/^(.*?)\s*([\d.]+)\s*mm$/i) : null;
+      if (mPerfil) {
+        const metros = qtd * parseFloat(mPerfil[2]) / 1000;
+        add(mPerfil[1].trim().toUpperCase(), { qtd: metros, unidade: 'M', tipoPeca: tipo, bruto, regra: 'Perfil somado em metros' });
+        continue;
+      }
+      const m = (codCol.match(COD_RE) || norm(limpo).match(COD_RE));
+      add(limpo.toUpperCase(), {
+        qtd, unidade: 'UN', tipoPeca: tipo, bruto,
+        codigo: m ? m[1] : null,
+        fabricante: fab || null, refFab: refCol || null,
+        suspeita: sub ? 'Parece subpeça ou arquivo 3D' : null,
+        dica: (!sub && AMBIENTE_RE.test(norm(limpo))) ? 'Parece elemento de ambiente ou peça de MDF' : null,
+      });
     }
-    return (a.name||'').localeCompare(b.name||'');
-  });
-
-  const grid = document.getElementById('insumosGrid');
-  if (!grid) return;
-  grid.innerHTML = filtered.length === 0
-    ? '<div class="empty" style="grid-column:1/-1"><div class="e-icon">📦</div><p>NENHUM INSUMO ENCONTRADO</p></div>'
-    : filtered.map(insumoCardHTML).join('');
-}
-
-function insumoCardHTML(i) {
-  const low     = i.minStock > 0 && i.saldo <= i.minStock && i.saldo > 0;
-  const noStock = i.saldo <= 0;
-  let cls = 'insumo-card';
-  if (noStock) cls += ' no-stock';
-  else if (low) cls += ' low-stock';
-  const badge = noStock
-    ? '<span class="status-badge badge-nostock">● SEM ESTOQUE</span>'
-    : low ? '<span class="status-badge badge-lowstock">⚠️ ESTOQUE BAIXO</span>'
-    : '<span class="status-badge badge-ok">● OK</span>';
-  const clickable = currentInsumoAction !== null;
-  const onclick = clickable ? `onclick="openInsumoAction('${i.id}')"` : `onclick="openInsumoAction('${i.id}')"`;
-  return `<div class="${cls}" ${onclick}>
-    <div class="insumo-saldo">${formatQtd(i.saldo)}</div>
-    <div class="insumo-unit">${i.unit}</div>
-    <div class="insumo-name">${i.name}</div>
-    <div class="insumo-cat">${i.category}</div>
-    <div style="margin-top:6px">${badge}</div>
-    ${i.minStock > 0 ? `<div style="font-size:10px;color:var(--muted);margin-top:3px">Mín: ${formatQtd(i.minStock)} ${i.unit}</div>` : ''}
-  </div>`;
-}
-
-function formatQtd(n) {
-  if (!n && n !== 0) return '0';
-  const num = parseFloat(n);
-  return num % 1 === 0 ? num.toString() : num.toFixed(3).replace(/\.?0+$/, '');
-}
-
-function setIFilter(el) {
-  document.querySelectorAll('[data-ifilter]').forEach(c => c.classList.remove('active'));
-  el.classList.add('active');
-  currentIFilter = el.dataset.ifilter;
-  renderInsumos();
-}
-
-// ── INSUMO ACTION MODAL ───────────────────────────────────────────
-function openInsumoAction(id) {
-  const insumo = DB.insumos().find(i => String(i.id) === String(id));
-  if (!insumo) return;
-  currentInsumoId = id;
-  // Se veio da lock screen usa a ação definida, senão abre modal de escolha
-  const action = currentInsumoAction || 'entrada';
-  _openInsumoModal(insumo, action);
-}
-
-function _openInsumoModal(insumo, action) {
-  currentInsumoAction = action;
-  document.getElementById('insumoModalTitle').textContent = action === 'entrada' ? '📥 Registrar Entrada' : '📤 Registrar Saída';
-  document.getElementById('insumoModalName').textContent  = insumo.name;
-  document.getElementById('insumoSaldoAtual').textContent = formatQtd(insumo.saldo);
-  document.getElementById('insumoUnitLabel').textContent  = insumo.unit;
-  document.getElementById('insumoQtdLabel').textContent   = action === 'entrada' ? 'Quantidade recebida' : 'Quantidade utilizada';
-  document.getElementById('btnConfirmarInsumo').className = action === 'entrada' ? 'btn btn-success' : 'btn btn-danger';
-  document.getElementById('btnConfirmarInsumo').textContent = action === 'entrada' ? '📥 Confirmar Entrada' : '📤 Confirmar Saída';
-  document.getElementById('inputInsumoQtd').value = '';
-  document.getElementById('inputInsumoObs').value = '';
-  document.getElementById('inputInsumoNome').value = '';
-  selectedIEmpName = '';
-  renderIEmpGrid();
-  document.getElementById('insumoActionOverlay').classList.add('open');
-}
-
-function renderIEmpGrid() {
-  const emps = DB.emps();
-  const grid = document.getElementById('empGridInsumo');
-  if (!grid) return;
-  grid.innerHTML = emps.map(e => `<div class="emp-btn" onclick="selectIEmp(this,'${e.name}')"><span class="emp-icon">${e.icon||'👷'}</span>${e.name}</div>`).join('');
-}
-function selectIEmp(el, name) { document.querySelectorAll('#empGridInsumo .emp-btn').forEach(b=>b.classList.remove('selected')); el.classList.add('selected'); selectedIEmpName=name; document.getElementById('inputInsumoNome').value=''; }
-function clearIEmpSelection() { document.querySelectorAll('#empGridInsumo .emp-btn').forEach(b=>b.classList.remove('selected')); selectedIEmpName=''; }
-function getINome() { return selectedIEmpName || document.getElementById('inputInsumoNome').value.trim(); }
-
-async function confirmarMovInsumo() {
-  const qtdRaw = parseFloat(document.getElementById('inputInsumoQtd').value);
-  if (!qtdRaw || qtdRaw <= 0) { showToast('⚠️ Informe a quantidade'); return; }
-  const nome = getINome().toUpperCase();
-  if (!nome) { showToast('⚠️ INFORME O RESPONSÁVEL'); return; }
-  const obs    = document.getElementById('inputInsumoObs').value.trim().toUpperCase();
-  const insumo = DB.insumos().find(i => String(i.id) === String(currentInsumoId));
-  if (!insumo) return;
-  const action = currentInsumoAction;
-  if (action === 'saida' && qtdRaw > insumo.saldo) { showToast('⚠️ Quantidade maior que o saldo disponível'); return; }
-  const novoSaldo = action === 'entrada' ? (insumo.saldo + qtdRaw) : (insumo.saldo - qtdRaw);
-  const now = new Date().toISOString();
-  await DB.saveInsumo({ ...insumo, saldo: Math.max(0, novoSaldo) });
-  await DB.addIHistory({ type: action, insumoId: String(insumo.id), insumoName: insumo.name, unit: insumo.unit, qty: qtdRaw, saldoApos: Math.max(0, novoSaldo), by: nome, at: now, obs });
-  closeModal();
-  currentInsumoAction = null;
-  showToast(action === 'entrada' ? '📥 Entrada registrada!' : '📤 Saída registrada!');
-  // Alerta estoque baixo
-  if (novoSaldo <= insumo.minStock && insumo.minStock > 0) {
-    showToast('⚠️ ATENÇÃO: Estoque baixo em ' + insumo.name);
+    const linhas = [...mapa.values()].map(l => ({ ...l, qtd: Math.round(l.qtd * 1000) / 1000 }));
+    linhas.sort((a, b) => a.chave.localeCompare(b.chave));
+    return { obra, linhas, totalLinhasExcel: corpo.length };
   }
+
+  // Compara com o catálogo: reconhecido por código interno ou por ref do fabricante
+  function classificar(linhas, itens) {
+    const porCodigo = new Map(itens.map(i => [i.codigo || i.id, i]));
+    const porRef = new Map();
+    itens.forEach(i => (i.refs || []).forEach(r => { if (r && r.ref) porRef.set(norm(r.ref), i); }));
+    return linhas.map(l => {
+      let item = null, via = null;
+      if (l.codigo && porCodigo.has(l.codigo)) { item = porCodigo.get(l.codigo); via = 'código'; }
+      else if (l.refFab && porRef.has(norm(l.refFab))) { item = porRef.get(norm(l.refFab)); via = 'ref. do fabricante'; }
+      else if (porRef.has(norm(l.chave))) { item = porRef.get(norm(l.chave)); via = 'ref. do fabricante'; }
+      const unidadeOk = !item || item.unidade === l.unidade || (item.unidade === 'PAR' && l.unidade === 'UN');
+      const status = item && !l.suspeita && unidadeOk ? 'reconhecido' : (l.suspeita || (item && !unidadeOk) ? 'suspeito' : 'novo');
+      const motivo = !unidadeOk ? `Unidade do Excel (${l.unidade}) diferente da do cadastro (${item.unidade})` : (l.suspeita || null);
+      return { ...l, item: item ? (item.codigo || item.id) : null, via, status, motivoSuspeita: motivo };
+    });
+  }
+
+  const pareceRef = s => /\d/.test(s) && !/\s/.test(s) && s.length >= 5;
+  return { parse, classificar, norm, pareceRef };
+})();
+
+// ══ ESTOQUE: telas ═══════════════════════════════════════════════
+const CATS_EST = { FER:'Ferragens', PUX:'Puxadores e perfis', FIT:'Fitas de borda', ILU:'Iluminação', CHA:'Chapas', CON:'Consumíveis' };
+const MOTIVOS_EXC = ['NÃO É DO ALMOXARIFADO', 'SUBPEÇA DUPLICADA', 'ITEM ERRADO NO PROJETO', 'OUTRO'];
+let estFilter = 'all';
+let estPendingTipo = null;              // vindo da tela de bloqueio (entrada/saída)
+let movState = { codigo: null, tipo: 'entrada', emp: '' };
+let itemState = { modo: 'novo', codigo: null, linhaIdx: null };
+let impState = null;
+
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const fq = n => { const x = Number(n) || 0; return Number.isInteger(x) ? String(x) : x.toFixed(3).replace(/\.?0+$/, '').replace('.', ','); };
+const itemPorCod = c => EST.itens().find(i => i.id === c || i.codigo === c);
+const fmtData = iso => { try { return new Date(iso).toLocaleString('pt-BR', { day:'2-digit', month:'2-digit', year:'2-digit', hour:'2-digit', minute:'2-digit' }); } catch(e) { return iso; } };
+
+// ── Tela de bloqueio → estoque
+function quickActionInsumo(action) {
+  estPendingTipo = action;
+  unlockApp(null, 'insumos');
+  setTimeout(() => showToast(action === 'entrada' ? '📥 Escolha o item para dar entrada' : '📤 Escolha o item para registrar a saída'), 100);
 }
 
-// ── INSUMOS CRUD ──────────────────────────────────────────────────
-function openAddInsumo() {
-  editingInsumoId = null; currentUnit = 'UN';
-  document.getElementById('addInsumoTitle').textContent = 'Novo Insumo';
-  ['newInsumoName','newInsumoCat','newInsumoObs'].forEach(id => document.getElementById(id).value = '');
-  document.getElementById('newInsumoMin').value = '';
-  document.getElementById('newInsumoSaldo').value = '0';
-  document.querySelectorAll('[data-unit]').forEach(e => e.classList.toggle('selected', e.dataset.unit === 'UN'));
-  document.getElementById('addInsumoOverlay').classList.add('open');
-  setTimeout(renderICatChips, 50);
+// ── Render geral (chamado pelos listeners)
+function renderEstoque() {
+  renderEstoqueGrid();
+  if (document.getElementById('page-admin') && document.getElementById('page-admin').classList.contains('active')) {
+    renderAdminObras(); renderAdminItens(); renderMovs();
+  }
+  if (impState && document.getElementById('importOverlay').classList.contains('open')) renderImportacao();
 }
 
-function editInsumo(id) {
-  const i = DB.insumos().find(i => String(i.id) === String(id));
-  if (!i) return;
-  editingInsumoId = id; currentUnit = i.unit || 'UN';
-  document.getElementById('addInsumoTitle').textContent = 'Editar Insumo';
-  document.getElementById('newInsumoName').value   = i.name;
-  document.getElementById('newInsumoCat').value    = i.category;
-  document.getElementById('newInsumoMin').value    = i.minStock || '';
-  document.getElementById('newInsumoSaldo').value  = i.saldo || 0;
-  document.getElementById('newInsumoObs').value    = i.obs || '';
-  document.querySelectorAll('[data-unit]').forEach(e => e.classList.toggle('selected', e.dataset.unit === currentUnit));
-  document.getElementById('addInsumoOverlay').classList.add('open');
-  setTimeout(renderICatChips, 50);
+function setEFilter(el) {
+  document.querySelectorAll('[data-efilter]').forEach(c => c.classList.remove('active'));
+  el.classList.add('active'); estFilter = el.dataset.efilter; renderEstoqueGrid();
 }
 
-function selectUnit(el) {
-  document.querySelectorAll('[data-unit]').forEach(e => e.classList.remove('selected'));
-  el.classList.add('selected');
-  currentUnit = el.dataset.unit;
-}
-
-async function saveInsumo() {
-  const name = document.getElementById('newInsumoName').value.trim().toUpperCase();
-  const cat  = document.getElementById('newInsumoCat').value.trim().toUpperCase();
-  if (!name || !cat) { showToast('⚠️ Preencha nome e categoria'); return; }
-  const id       = editingInsumoId || Date.now();
-  const existing = editingInsumoId ? DB.insumos().find(i => String(i.id) === String(editingInsumoId)) : null;
-  const insumo = {
-    id: String(id), name, category: cat, unit: currentUnit,
-    saldo:    parseFloat(document.getElementById('newInsumoSaldo').value) || 0,
-    minStock: parseFloat(document.getElementById('newInsumoMin').value)   || 0,
-    obs:      document.getElementById('newInsumoObs').value.trim().toUpperCase(),
-  };
-  await DB.saveInsumo(insumo);
-  // Adiciona cat se nova
-  const icats = getICats();
-  if (!icats.includes(cat)) await DB.saveICats([...icats, cat]);
-  closeModal();
-  showToast('✅ Insumo salvo!');
-}
-
-function deleteInsumo(id) {
-  showConfirm('📦','Excluir insumo?','Esta ação não pode ser desfeita.', async () => {
-    await DB.deleteInsumo(String(id));
-    showToast('🗑 Insumo excluído');
-  });
-}
-
-// ── INSUMOS ADMIN ─────────────────────────────────────────────────
-function renderAdminInsumos() {
-  const insumos = DB.insumos();
-  const el = document.getElementById('adminInsumoList');
-  if (!el) return;
-  el.innerHTML = insumos.length === 0
-    ? '<div class="empty"><div class="e-icon">📦</div><p>Nenhum insumo</p></div>'
-    : insumos.map(i => {
-        const low = i.minStock > 0 && i.saldo <= i.minStock;
-        return `<div class="insumo-row-admin" style="${low?'border-color:#f0a500;':''}">
-          <div style="flex:1">
-            <div style="font-size:14px;font-weight:500">${i.name} <span style="color:var(--muted);font-size:12px">(${i.unit})</span></div>
-            <div style="font-size:11px;color:var(--muted)">${i.category}${i.minStock?` · Mín: ${formatQtd(i.minStock)}`:''}${low?' · <span style="color:#f0a500">⚠️ BAIXO</span>':''}</div>
-          </div>
-          <div class="insumo-row-saldo" style="${low?'color:#f0a500':''}">${formatQtd(i.saldo)}</div>
-          <div class="tool-row-actions">
-            <button class="btn-sm" onclick="editInsumo('${i.id}')">✏️</button>
-            <button class="btn-sm del" onclick="deleteInsumo('${i.id}')">🗑</button>
-          </div>
+function renderEstoqueGrid() {
+  const grid = document.getElementById('estoqueGrid'); if (!grid) return;
+  const q = TS.norm((document.getElementById('searchEstoque') || { value: '' }).value);
+  const itens = EST.itens().filter(i => i.ativo !== false).filter(i => {
+    const low = i.saldo <= 0 || (i.minimo > 0 && i.saldo <= i.minimo);
+    if (estFilter === 'low' && !low) return false;
+    if (CATS_EST[estFilter] && i.categoria !== estFilter) return false;
+    return !q || TS.norm(i.codigo + ' ' + i.descricao + ' ' + (i.endereco || '') + ' ' + (i.subcategoria || '')).includes(q);
+  }).sort((a, b) => a.codigo.localeCompare(b.codigo));
+  grid.innerHTML = itens.length === 0
+    ? `<div class="empty" style="grid-column:1/-1"><div class="e-icon">📦</div><p>${EST.itens().length ? 'NENHUM ITEM ENCONTRADO' : 'CATÁLOGO VAZIO — OS ITENS ENTRAM PELA IMPORTAÇÃO DO TOPSOLID (ADMIN)'}</p></div>`
+    : itens.map(i => {
+        const cls = i.saldo <= 0 ? 'zero' : (i.minimo > 0 && i.saldo <= i.minimo ? 'low' : '');
+        return `<div class="est-card ${cls}" onclick="abrirMov('${esc(i.codigo)}')">
+          <div class="est-cod">${esc(i.codigo)}</div>
+          <div class="est-saldo">${fq(i.saldo)} <span style="font-size:12px;color:var(--muted)">${esc(i.unidade)}</span></div>
+          <div class="est-desc">${esc(i.descricao)}</div>
+          <div class="est-end">${i.endereco ? '📍 ' + esc(i.endereco) : '📍 SEM ENDEREÇO'}${i.minimo ? ' · MÍN ' + fq(i.minimo) : ''}</div>
         </div>`;
       }).join('');
-  renderAdminICats();
 }
 
-// ── INSUMO CATS ───────────────────────────────────────────────────
-function renderAdminICats() {
-  const el = document.getElementById('adminICatList');
-  if (!el) return;
-  const all = getICats();
-  el.innerHTML = all.map(cat => `<div style="display:inline-flex;align-items:center;background:var(--surface2);border:1px solid var(--border);border-radius:20px;padding:6px 14px;font-size:12px;color:var(--text2);gap:8px"><span>${cat}</span><span onclick="deleteICat('${cat}')" style="cursor:pointer;color:var(--red);font-size:14px">✕</span></div>`).join('');
+// ── Entrada / saída
+function abrirMov(codigo) {
+  const it = itemPorCod(codigo); if (!it) return;
+  movState = { codigo, tipo: estPendingTipo || null, emp: '' };
+  estPendingTipo = null;
+  document.getElementById('movItemNome').textContent = it.codigo + ' · ' + it.descricao;
+  document.getElementById('movItemInfo').textContent = 'SALDO: ' + fq(it.saldo) + ' ' + it.unidade + (it.endereco ? ' · 📍 ' + it.endereco : '');
+  document.getElementById('movQtd').value = '';
+  document.getElementById('movObs').value = '';
+  document.getElementById('movEmCaixas').checked = false;
+  const dest = document.getElementById('movDestino');
+  dest.innerHTML = '<option value="">ESCOLHA A OBRA...</option><option value="__INTERNO__">🏭 USO INTERNO</option>' +
+    [...EST.obras()].sort((a, b) => (b.atualizadaEm || '').localeCompare(a.atualizadaEm || '')).map(o => `<option value="${esc(o.id)}">🏗 ${esc(o.nome)}</option>`).join('');
+  document.getElementById('movEmpGrid').innerHTML = DB.emps().map(e =>
+    `<div class="emp-btn" data-emp="${esc(e.name)}" onclick="selMovEmp(this)"><span class="emp-icon">${e.icon || '👷'}</span>${esc(e.name)}</div>`).join('');
+  setMovTipo(movState.tipo);
+  document.getElementById('movOverlay').classList.add('open');
+}
+function selMovEmp(el) {
+  document.querySelectorAll('#movEmpGrid .emp-btn').forEach(b => b.classList.remove('selected'));
+  el.classList.add('selected'); movState.emp = el.dataset.emp;
+}
+function setMovTipo(t) {
+  movState.tipo = t;
+  document.querySelectorAll('[data-mtipo]').forEach(b => b.classList.toggle('selected', b.dataset.mtipo === t));
+  document.getElementById('movTitle').textContent = !t ? 'Entrada ou saída?' : (t === 'entrada' ? '📥 Entrada no estoque' : '📤 Saída do estoque');
+  document.getElementById('movDestinoWrap').style.display = t === 'saida' ? 'block' : 'none';
+  const it = itemPorCod(movState.codigo);
+  const temCaixa = it && it.qtdEmb > 1 && t === 'entrada';
+  document.getElementById('movCaixaWrap').style.display = temCaixa ? 'block' : 'none';
+  if (it) document.getElementById('movCaixaTxt').textContent = 'LANÇAR EM CAIXAS (1 CX = ' + fq(it.qtdEmb) + ' ' + it.unidade + ')';
+  const b = document.getElementById('btnMovOk');
+  b.className = 'btn ' + (!t ? 'btn-ghost' : (t === 'entrada' ? 'btn-success' : 'btn-danger'));
+  b.textContent = !t ? 'Escolha entrada ou saída' : (t === 'entrada' ? '📥 Confirmar entrada' : '📤 Confirmar saída');
+  b.disabled = !t;
+  atualizarMovQtdLabel();
+}
+function atualizarMovQtdLabel() {
+  const it = itemPorCod(movState.codigo); if (!it) return;
+  const cx = document.getElementById('movEmCaixas').checked && movState.tipo === 'entrada';
+  document.getElementById('movQtdLabel').textContent = 'QUANTIDADE (' + (cx ? 'CAIXAS' : it.unidade) + ')';
+}
+async function confirmarMov() {
+  const it = itemPorCod(movState.codigo); if (!it || !movState.tipo) return;
+  let qtd = parseFloat(document.getElementById('movQtd').value);
+  if (!qtd || qtd <= 0) { showToast('⚠️ Informe a quantidade'); return; }
+  if (!movState.emp) { showToast('⚠️ Escolha o responsável'); return; }
+  const cx = document.getElementById('movEmCaixas').checked && movState.tipo === 'entrada';
+  if (cx) qtd = qtd * (it.qtdEmb || 1);
+  let info = { por: movState.emp, obs: document.getElementById('movObs').value.trim().toUpperCase() + (cx ? ' [LANÇADO EM CAIXAS]' : '') };
+  if (movState.tipo === 'saida') {
+    const d = document.getElementById('movDestino').value;
+    if (!d) { showToast('⚠️ Escolha a obra ou uso interno'); return; }
+    if (d === '__INTERNO__') info = { ...info, obraId: null, obraNome: 'USO INTERNO' };
+    else { const o = EST.obras().find(x => x.id === d); info = { ...info, obraId: d, obraNome: o ? o.nome : d }; }
+  }
+  const b = document.getElementById('btnMovOk'); b.disabled = true;
+  try {
+    const novo = await EST.movimentar(it.codigo, movState.tipo, qtd, info);
+    closeModal();
+    showToast((movState.tipo === 'entrada' ? '📥 Entrada' : '📤 Saída') + ' registrada · saldo ' + fq(novo) + ' ' + it.unidade);
+    if (it.minimo > 0 && novo <= it.minimo) setTimeout(() => showToast('⚠️ Estoque baixo: ' + it.descricao), 2700);
+  } catch (e) {
+    showToast(e.message === 'SALDO_INSUFICIENTE' ? '⚠️ Saldo insuficiente para essa saída' : '❌ Erro ao registrar: ' + e.message);
+  }
+  b.disabled = false;
 }
 
-function renderICatChips() {
-  const grid = document.getElementById('icatChipsAdmin');
-  if (!grid) return;
-  grid.innerHTML = getICats().map(cat => `<div class="chip" style="cursor:pointer;font-size:12px" onclick="selectICatChip('${cat}')">${cat}</div>`).join('');
+// ── Cadastro / edição de item
+function abrirCadastroItem(pre) {
+  pre = pre || {};
+  itemState = { modo: 'novo', codigo: null, linhaIdx: pre.linhaIdx == null ? null : pre.linhaIdx };
+  document.getElementById('itemTitle').textContent = 'Cadastrar item';
+  document.getElementById('itemOrigem').textContent = pre.origem || 'CADASTRO MANUAL (ITEM QUE NÃO VEM DO TOPSOLID)';
+  const set = (id, v) => { document.getElementById(id).value = v == null ? '' : v; };
+  set('itemCat', pre.categoria || 'FER'); document.getElementById('itemCat').disabled = false;
+  set('itemSub', pre.subcategoria); set('itemDesc', pre.descricao); set('itemUn', pre.unidade || 'UN');
+  set('itemEmb', ''); set('itemFab', pre.fabricante); set('itemRef', pre.ref); set('itemEnd', ''); set('itemMin', ''); set('itemContagem', '');
+  document.getElementById('itemContagemWrap').style.display = 'block';
+  document.getElementById('itemAjusteWrap').style.display = 'none';
+  document.getElementById('btnItemOk').textContent = 'Cadastrar e gerar código';
+  preencherSubcats();
+  abrirOverlayItem();
 }
-
-function selectICatChip(cat) {
-  document.getElementById('newInsumoCat').value = cat;
-  document.querySelectorAll('#icatChipsAdmin .chip').forEach(c => c.classList.toggle('active', c.textContent === cat));
+function editarItem(codigo) {
+  const it = itemPorCod(codigo); if (!it) return;
+  itemState = { modo: 'editar', codigo, linhaIdx: null };
+  document.getElementById('itemTitle').textContent = 'Editar ' + it.codigo;
+  document.getElementById('itemOrigem').textContent = 'CÓDIGO E CATEGORIA NÃO MUDAM. O SALDO SÓ MUDA POR MOVIMENTAÇÃO OU AJUSTE.';
+  const set = (id, v) => { document.getElementById(id).value = v == null ? '' : v; };
+  set('itemCat', it.categoria); document.getElementById('itemCat').disabled = true;
+  set('itemSub', it.subcategoria); set('itemDesc', it.descricao); set('itemUn', it.unidade);
+  set('itemEmb', it.qtdEmb > 1 ? it.qtdEmb : ''); const r = (it.refs || [])[0] || {};
+  set('itemFab', r.fabricante); set('itemRef', r.ref); set('itemEnd', it.endereco); set('itemMin', it.minimo || '');
+  document.getElementById('itemContagemWrap').style.display = 'none';
+  document.getElementById('itemAjusteWrap').style.display = 'block';
+  document.getElementById('itemSaldoInfo').textContent = 'SALDO NO SISTEMA: ' + fq(it.saldo) + ' ' + it.unidade;
+  set('ajusteQtd', ''); set('ajusteMotivo', '');
+  document.getElementById('btnItemOk').textContent = 'Salvar alterações';
+  preencherSubcats();
+  abrirOverlayItem();
 }
-
-function openAddICat() { document.getElementById('newICatName').value=''; document.getElementById('addICatOverlay').classList.add('open'); }
-
-async function saveICat() {
-  const name = document.getElementById('newICatName').value.trim().toUpperCase();
-  if (!name) { showToast('⚠️ Informe o nome'); return; }
-  const all = getICats();
-  if (!all.includes(name)) await DB.saveICats([...all, name]);
-  closeModal(); showToast('✅ Categoria salva');
+function abrirOverlayItem() {
+  // A revisão da importação continua aberta por baixo
+  document.getElementById('itemOverlay').classList.add('open');
+  document.getElementById('itemOverlay').style.zIndex = 600;
 }
-
-async function deleteICat(cat) {
-  const inUse = DB.insumos().filter(i => i.category === cat);
-  if (inUse.length > 0) { showToast('⚠️ Categoria em uso por ' + inUse.length + ' insumo(s)'); return; }
-  showConfirm('🗑','Excluir categoria?','Categoria "'+cat+'" será removida.', async () => {
-    await DB.saveICats(getICats().filter(c => c !== cat));
-    showToast('🗑 Categoria removida');
+function fecharOverlayItem() { document.getElementById('itemOverlay').classList.remove('open'); }
+function cancelarItem() { if (impState && itemState.linhaIdx != null) fecharOverlayItem(); else closeModal(); }
+function preencherSubcats() {
+  const subs = [...new Set(EST.itens().map(i => i.subcategoria).filter(Boolean))].sort();
+  document.getElementById('subcatList').innerHTML = subs.map(s => `<option value="${esc(s)}">`).join('');
+}
+async function salvarItem() {
+  const g = id => document.getElementById(id).value.trim();
+  const dados = {
+    categoria: g('itemCat'), subcategoria: g('itemSub').toUpperCase(), descricao: g('itemDesc').toUpperCase(),
+    unidade: g('itemUn'), qtdEmb: parseFloat(g('itemEmb')) || 1, endereco: g('itemEnd').toUpperCase(),
+    minimo: parseFloat(g('itemMin')) || 0,
+    refs: g('itemRef') ? [{ fabricante: g('itemFab').toUpperCase(), ref: g('itemRef').toUpperCase() }] : [],
+  };
+  if (!dados.subcategoria || !dados.descricao) { showToast('⚠️ Preencha subcategoria e descrição'); return; }
+  const dupRef = dados.refs[0] && EST.itens().find(i => i.codigo !== itemState.codigo && (i.refs || []).some(r => TS.norm(r.ref) === TS.norm(dados.refs[0].ref)));
+  if (dupRef) { showToast('⚠️ Essa ref. já está no item ' + dupRef.codigo); return; }
+  const dupDesc = EST.itens().find(i => i.codigo !== itemState.codigo && TS.norm(i.descricao) === TS.norm(dados.descricao));
+  if (dupDesc) { showToast('⚠️ Já existe ' + dupDesc.codigo + ' com essa descrição'); return; }
+  const b = document.getElementById('btnItemOk'); b.disabled = true;
+  try {
+    if (itemState.modo === 'editar') {
+      await EST.editarItem(itemState.codigo, dados);
+      closeModal(); showToast('✅ Item atualizado');
+    } else {
+      const cRaw = g('itemContagem');
+      if (cRaw === '') { showToast('⚠️ Conte na prateleira e informe a quantidade (pode ser 0)'); b.disabled = false; return; }
+      dados.contagem = parseFloat(cRaw) || 0;
+      dados.origem = impState && itemState.linhaIdx != null ? 'CADASTRADO NA IMPORTAÇÃO: ' + impState.obra.nome : 'CADASTRO MANUAL';
+      const codigo = await EST.criarItem(dados, window.currentUserEmail ? window.currentUserEmail() : '');
+      if (impState && itemState.linhaIdx != null) {
+        impState.linhas[itemState.linhaIdx].decisao = { acao: 'cadastrado', item: codigo };
+        fecharOverlayItem(); renderImportacao();
+      } else closeModal();
+      showToast('✅ Cadastrado: ' + codigo);
+    }
+  } catch (e) { showToast('❌ Erro ao salvar: ' + e.message); }
+  b.disabled = false;
+}
+async function ajustarSaldo() {
+  const it = itemPorCod(itemState.codigo); if (!it) return;
+  const raw = document.getElementById('ajusteQtd').value;
+  const motivo = document.getElementById('ajusteMotivo').value;
+  if (raw === '') { showToast('⚠️ Informe a quantidade contada'); return; }
+  if (!motivo) { showToast('⚠️ Escolha o motivo do ajuste'); return; }
+  const qtd = parseFloat(raw);
+  showConfirm('⚖️', 'Ajustar ' + it.codigo + '?', 'Saldo vai de ' + fq(it.saldo) + ' para ' + fq(qtd) + ' ' + it.unidade + '. Motivo: ' + motivo + '. Fica registrado no histórico.', async () => {
+    try { await EST.movimentar(it.codigo, 'ajuste', qtd, { motivo, por: window.currentUserEmail ? window.currentUserEmail() : '' }); showToast('⚖️ Saldo ajustado'); }
+    catch (e) { showToast('❌ ' + e.message); }
   });
 }
 
-// ── INSUMO HISTORY ────────────────────────────────────────────────
-function renderIHistory() {
-  const history  = DB.ihistory();
-  const filtered = [...history].reverse().filter(h => currentIHFilter === 'all' || h.type === currentIHFilter);
-  const el = document.getElementById('ihistoryList');
-  if (!el) return;
-  el.innerHTML = filtered.length === 0
-    ? '<div class="empty"><div class="e-icon">📋</div><p>Nenhuma movimentação</p></div>'
-    : filtered.map(h => `
-      <div class="hist-item">
-        <div class="hist-dot ${h.type === 'entrada' ? 'devolucao' : 'retirada'}"></div>
-        <div class="hist-body">
-          <div class="hist-title">${h.insumoName}</div>
-          <div class="hist-meta">${h.type === 'entrada' ? '📥 Entrada' : '📤 Saída'} · <b>${formatQtd(h.qty)} ${h.unit}</b> · por <b>${h.by}</b> · ${fmt(h.at)}</div>
-          <div class="hist-meta">Saldo após: ${formatQtd(h.saldoApos)} ${h.unit}</div>
-          ${h.obs ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">📝 ${h.obs}</div>` : ''}
-        </div>
-      </div>`).join('');
+// ── Importação do TopSolid
+let _xlsxLib = null;
+async function carregarXLSX() {
+  if (_xlsxLib) return _xlsxLib;
+  _xlsxLib = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+  return _xlsxLib;
+}
+async function importarTopSolid(input) {
+  const f = input.files[0]; input.value = '';
+  if (!f) return;
+  try {
+    showToast('⏳ Lendo ' + f.name + '...');
+    const XLSX = await carregarXLSX();
+    const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: null, raw: true });
+    const r = TS.parse(rows);
+    const cl = TS.classificar(r.linhas, EST.itens());
+    impState = { arquivo: f.name, obra: r.obra, totalExcel: r.totalLinhasExcel,
+      linhas: cl.map(l => ({ ...l, decisao: l.status === 'reconhecido' ? { acao: 'auto', item: l.item } : null })) };
+    renderImportacao();
+    document.getElementById('importOverlay').classList.add('open');
+  } catch (e) { console.error(e); showToast('❌ ' + (e.message || 'Não consegui ler o arquivo')); }
+}
+function catSugerida(l) {
+  const n = TS.norm(l.chave);
+  if (l.unidade === 'M' && (l.tipoPeca || '').includes('FITA')) return 'FIT';
+  if (n.startsWith('PERFIL') || n.includes('PUXADOR')) return 'PUX';
+  if (/DIFUSOR|LED|FONTE|LUMIN/.test(n)) return 'ILU';
+  return 'FER';
+}
+function cadastrarLinha(idx) {
+  const l = impState.linhas[idx];
+  const ref = l.refFab || (TS.pareceRef(l.chave) ? l.chave : '');
+  abrirCadastroItem({ linhaIdx: idx, categoria: catSugerida(l), descricao: ref ? '' : l.chave, unidade: l.unidade,
+    fabricante: l.fabricante || '', ref, origem: 'DO TOPSOLID: "' + l.chave + '" · ' + fq(l.qtd) + ' ' + l.unidade + (ref ? ' · ESCREVA A DESCRIÇÃO DO ITEM' : '') });
+}
+function ligarLinha(idx, sel) {
+  if (!sel.value) return;
+  impState.linhas[idx].decisao = { acao: 'ligado', item: sel.value };
+  renderImportacao();
+}
+function excluirLinha(idx, sel) {
+  if (!sel.value) return;
+  impState.linhas[idx].decisao = { acao: 'excluido', motivo: sel.value };
+  renderImportacao();
+}
+function desfazerLinha(idx) {
+  const l = impState.linhas[idx];
+  l.decisao = l.status === 'reconhecido' ? { acao: 'auto', item: l.item } : null;
+  renderImportacao();
+}
+function renderImportacao() {
+  const s = impState; if (!s) return;
+  const L = s.linhas;
+  const cont = { auto: 0, pend: 0, cad: 0, lig: 0, exc: 0 };
+  L.forEach(l => { const a = l.decisao && l.decisao.acao; if (!a) cont.pend++; else if (a === 'auto') cont.auto++; else if (a === 'cadastrado') cont.cad++; else if (a === 'ligado') cont.lig++; else cont.exc++; });
+  const anterior = EST.demandas().find(d => d.id === s.obra.id);
+  document.getElementById('impObra').innerHTML = '🏗 <b>' + esc(s.obra.nome) + '</b> · VERSÃO ' + s.obra.versao + ' · ' + esc(s.arquivo) +
+    '<br>' + s.totalExcel + ' LINHAS NO EXCEL → ' + L.length + ' ITENS DEPOIS DE LIMPAR E SOMAR' +
+    (anterior ? '<br>⚠️ ESTA OBRA JÁ TEM A VERSÃO ' + anterior.versao + ' IMPORTADA: A NOVA DEMANDA VAI SUBSTITUÍ-LA' : '');
+  document.getElementById('impResumo').innerHTML =
+    `<span class="imp-pill" style="color:#f0a500">⏳ ${cont.pend} A REVISAR</span><span class="imp-pill" style="color:var(--green)">✅ ${cont.auto} RECONHECIDOS</span>` +
+    `<span class="imp-pill">🆕 ${cont.cad} CADASTRADOS</span><span class="imp-pill">🔗 ${cont.lig} LIGADOS</span><span class="imp-pill" style="color:var(--red)">🚫 ${cont.exc} EXCLUÍDOS</span>`;
+  const opcItens = '<option value="">🔗 LIGAR A ITEM EXISTENTE...</option>' + EST.itens().filter(i => i.ativo !== false)
+    .sort((a, b) => a.codigo.localeCompare(b.codigo)).map(i => `<option value="${esc(i.codigo)}">${esc(i.codigo)} · ${esc(i.descricao)} (${esc(i.unidade)})</option>`).join('');
+  const opcExc = '<option value="">🚫 EXCLUIR...</option>' + MOTIVOS_EXC.map(m => `<option>${m}</option>`).join('');
+  const ordem = l => !l.decisao ? 0 : (l.decisao.acao === 'auto' ? 3 : 1);
+  const idxs = L.map((_, i) => i).sort((a, b) => ordem(L[a]) - ordem(L[b]));
+  document.getElementById('impLista').innerHTML = idxs.map(i => {
+    const l = L[i], d = l.decisao;
+    const it = d && d.item ? itemPorCod(d.item) : null;
+    const cls = !d ? 'pend' : (d.acao === 'excluido' ? 'exc' : 'ok');
+    const avisos = [l.motivoSuspeita ? '🔎 ' + l.motivoSuspeita : '', l.dica ? '💡 ' + l.dica : '', l.regra ? '⚙️ ' + l.regra : '',
+      l.linhasOrigem > 1 ? '∑ ' + l.linhasOrigem + ' LINHAS SOMADAS' : ''].filter(Boolean).join(' · ');
+    let estado;
+    if (!d) estado = `<div class="imp-acoes">
+        <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="cadastrarLinha(${i})">🆕 CADASTRAR</button>
+        <select onchange="ligarLinha(${i},this)">${opcItens}</select>
+        <select onchange="excluirLinha(${i},this)">${opcExc}</select></div>`;
+    else if (d.acao === 'auto') estado = `<div class="imp-meta">✅ ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} (POR ${esc(l.via)}) <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="impState.linhas[${i}].decisao=null;renderImportacao()">REVISAR</span></div>`;
+    else if (d.acao === 'excluido') estado = `<div class="imp-meta">🚫 EXCLUÍDO: ${esc(d.motivo)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
+    else estado = `<div class="imp-meta">${d.acao === 'cadastrado' ? '🆕 CADASTRADO' : '🔗 LIGADO (SÓ NESTA OBRA)'}: ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
+    return `<div class="imp-row ${cls}"><div class="imp-top"><div class="imp-nome">${esc(l.chave)}</div><div class="imp-qtd">${fq(l.qtd)} ${esc(l.unidade)}</div></div>
+      ${avisos ? `<div class="imp-meta">${avisos}</div>` : ''}${estado}</div>`;
+  }).join('');
+  const b = document.getElementById('btnImpOk');
+  b.disabled = cont.pend > 0;
+  b.textContent = cont.pend > 0 ? 'Faltam ' + cont.pend + ' itens para revisar' : 'Confirmar demanda da obra';
+}
+function cancelarImportacao() {
+  const cad = impState ? impState.linhas.filter(l => l.decisao && l.decisao.acao === 'cadastrado').length : 0;
+  const sair = () => { impState = null; closeModal(); };
+  if (cad) showConfirm('⚠️', 'Cancelar importação?', 'Os ' + cad + ' itens cadastrados agora continuam no catálogo. A demanda da obra não será gravada.', sair);
+  else sair();
+}
+function montarDemanda(s) {
+  const porItem = new Map(), excluidas = [], correcoes = [];
+  let auto = 0;
+  s.linhas.forEach(l => {
+    const d = l.decisao;
+    if (d.acao === 'excluido') {
+      excluidas.push({ designacao: l.chave, qtd: l.qtd, unidade: l.unidade, motivo: d.motivo });
+      const txt = d.motivo === 'ITEM ERRADO NO PROJETO' ? 'Corrigir o item no projeto' : 'Não exportar este componente na lista do almoxarifado';
+      correcoes.push({ designacao: l.chave, acao: txt + ' (' + d.motivo + ')' });
+      return;
+    }
+    if (d.acao === 'auto') auto++;
+    else correcoes.push({ designacao: l.chave, acao: 'Colocar o código ' + d.item + ' neste componente' + (d.acao === 'ligado' ? ' (ligado manualmente nesta obra)' : ' (item novo)') });
+    const it = itemPorCod(d.item);
+    const k = d.item;
+    if (!porItem.has(k)) porItem.set(k, { itemId: k, descricao: it ? it.descricao : '', unidade: it ? it.unidade : l.unidade, qtd: 0, designacoes: [], origem: d.acao });
+    const x = porItem.get(k); x.qtd = Math.round((x.qtd + l.qtd) * 1000) / 1000; x.designacoes.push(l.chave);
+  });
+  const total = s.linhas.length;
+  return { versao: s.obra.versao, arquivo: s.arquivo, linhas: [...porItem.values()], excluidas, correcoes,
+    totalLinhas: total, linhasCorretas: auto, pctCorretas: total ? Math.round(auto / total * 100) : 0 };
+}
+async function confirmarImportacao() {
+  const s = impState; if (!s || s.linhas.some(l => !l.decisao)) return;
+  const anterior = EST.demandas().find(d => d.id === s.obra.id);
+  const gravar = async () => {
+    const b = document.getElementById('btnImpOk'); b.disabled = true;
+    try {
+      const dem = montarDemanda(s);
+      await EST.salvarImportacao(s.obra, dem);
+      impState = null; closeModal();
+      showToast('✅ Demanda gravada · ' + dem.pctCorretas + '% das linhas vieram certas do TopSolid');
+      setTimeout(() => abrirDemanda(s.obra.id), 400);
+    } catch (e) { showToast('❌ Erro ao gravar: ' + e.message); b.disabled = false; }
+  };
+  if (anterior && anterior.versao > s.obra.versao) showConfirm('⚠️', 'Versão mais antiga', 'Já existe a versão ' + anterior.versao + ' desta obra. Substituir pela versão ' + s.obra.versao + '?', gravar);
+  else await gravar();
 }
 
-function setIHFilter(el) {
-  document.querySelectorAll('[data-ihf]').forEach(c => c.classList.remove('active'));
-  el.classList.add('active');
-  currentIHFilter = el.dataset.ihf;
-  renderIHistory();
+// ── Demanda da obra
+function abrirDemanda(obraId) {
+  const o = EST.obras().find(x => x.id === obraId), d = EST.demandas().find(x => x.id === obraId);
+  if (!o || !d) return;
+  let faltam = 0;
+  const linhas = d.linhas.map(l => {
+    const it = itemPorCod(l.itemId); const saldo = it ? it.saldo : 0; const falta = Math.max(0, l.qtd - saldo);
+    if (falta > 0) faltam++;
+    return { ...l, saldo, falta, endereco: it ? it.endereco : '' };
+  }).sort((a, b) => (b.falta > 0) - (a.falta > 0) || a.itemId.localeCompare(b.itemId));
+  document.getElementById('demTitulo').textContent = '🏗 ' + o.nome;
+  document.getElementById('demInfo').innerHTML = 'VERSÃO ' + d.versao + ' · IMPORTADA ' + fmtData(d.importadoEm) + ' · ' + esc(d.arquivo || '') +
+    '<br>' + linhas.length + ' ITENS A SEPARAR · <b style="color:' + (faltam ? 'var(--red)' : 'var(--green)') + '">' + (faltam ? faltam + ' COM FALTA NO ESTOQUE' : 'TUDO DISPONÍVEL') + '</b>' +
+    ' · ' + d.pctCorretas + '% DAS LINHAS VIERAM CERTAS DO TOPSOLID';
+  document.getElementById('demLista').innerHTML = linhas.map(l => `<div class="imp-row ${l.falta > 0 ? 'exc' : 'ok'}" style="opacity:1">
+      <div class="imp-top"><div class="imp-nome">${esc(l.itemId)} · ${esc(l.descricao)}</div><div class="imp-qtd">${fq(l.qtd)} ${esc(l.unidade)}</div></div>
+      <div class="imp-meta">SALDO ${fq(l.saldo)} ${esc(l.unidade)}${l.falta > 0 ? ' · <b style="color:var(--red)">FALTAM ' + fq(l.falta) + '</b>' : ' · ✅ DISPONÍVEL'}${l.endereco ? ' · 📍 ' + esc(l.endereco) : ''}</div></div>`).join('');
+  const cor = d.correcoes || [];
+  document.getElementById('demCorrecoes').innerHTML = cor.length === 0 ? '' :
+    `<div class="divider"></div><div style="font-size:13px;font-weight:600;margin-bottom:8px">🔧 CORREÇÕES NO TOPSOLID (${cor.length})</div>
+     <div class="history-list">${cor.map(c => `<div class="imp-row pend"><div class="imp-nome">${esc(c.designacao)}</div><div class="imp-meta">${esc(c.acao)}</div></div>`).join('')}</div>
+     <button class="btn btn-ghost" onclick="copiarCorrecoes('${esc(obraId)}')">📋 COPIAR LISTA DE CORREÇÕES</button>`;
+  document.getElementById('demandaOverlay').classList.add('open');
+}
+function copiarCorrecoes(obraId) {
+  const d = EST.demandas().find(x => x.id === obraId); if (!d) return;
+  const txt = 'CORREÇÕES NO TOPSOLID — ' + obraId + ' (V' + d.versao + ')\n' + (d.correcoes || []).map(c => '- ' + c.designacao + ': ' + c.acao).join('\n');
+  navigator.clipboard.writeText(txt).then(() => showToast('📋 Lista copiada'), () => showToast('❌ Não consegui copiar'));
+}
+
+// ── Listas do Admin
+function renderAdminObras() {
+  const el = document.getElementById('adminObrasList'); if (!el) return;
+  const obras = [...EST.obras()].sort((a, b) => (b.atualizadaEm || '').localeCompare(a.atualizadaEm || ''));
+  el.innerHTML = obras.length === 0 ? '<div class="empty"><div class="e-icon">🏗</div><p>NENHUMA OBRA IMPORTADA</p></div>' : obras.map(o => {
+    const d = EST.demandas().find(x => x.id === o.id); if (!d) return '';
+    const faltam = d.linhas.filter(l => { const it = itemPorCod(l.itemId); return l.qtd > (it ? it.saldo : 0); }).length;
+    return `<div class="hist-item" style="cursor:pointer" onclick="abrirDemanda('${esc(o.id)}')"><div class="hist-dot ${faltam ? 'retirada' : 'devolucao'}"></div>
+      <div class="hist-body"><div class="hist-title">${esc(o.nome)} · V${d.versao}</div>
+      <div class="hist-meta">${d.linhas.length} ITENS · ${faltam ? faltam + ' COM FALTA' : 'TUDO DISPONÍVEL'} · ${d.pctCorretas}% CERTO NO TOPSOLID · ${fmtData(d.importadoEm)}</div></div></div>`;
+  }).join('');
+}
+function renderAdminItens() {
+  const el = document.getElementById('adminItensList'); if (!el) return;
+  const itens = [...EST.itens()].sort((a, b) => a.codigo.localeCompare(b.codigo));
+  el.innerHTML = itens.length === 0 ? '<div class="empty"><div class="e-icon">📦</div><p>CATÁLOGO VAZIO</p></div>' : itens.map(i => `
+    <div class="insumo-row-admin"><div style="flex:1"><div style="font-size:14px;font-weight:500"><span class="est-cod">${esc(i.codigo)}</span> ${esc(i.descricao)}</div>
+      <div style="font-size:11px;color:var(--muted)">${esc(i.subcategoria)} · ${i.endereco ? '📍 ' + esc(i.endereco) : 'SEM ENDEREÇO'}${(i.refs || []).length ? ' · REF ' + esc(i.refs.map(r => r.ref).join(', ')) : ''}${i.qtdEmb > 1 ? ' · CX ' + fq(i.qtdEmb) : ''}</div></div>
+      <div class="insumo-row-saldo">${fq(i.saldo)} <span style="font-size:11px;color:var(--muted)">${esc(i.unidade)}</span></div>
+      <div class="tool-row-actions"><button class="btn-sm" onclick="editarItem('${esc(i.codigo)}')">✏️</button></div></div>`).join('');
+}
+function renderMovs() {
+  const el = document.getElementById('movsList'); if (!el) return;
+  const movs = EST.movs().slice(0, 60);
+  const rot = { entrada: '📥 ENTRADA', saida: '📤 SAÍDA', ajuste: '⚖️ AJUSTE', contagem_inicial: '🧮 CONTAGEM INICIAL' };
+  el.innerHTML = movs.length === 0 ? '<div class="empty"><div class="e-icon">📋</div><p>NENHUMA MOVIMENTAÇÃO</p></div>' : movs.map(m => `
+    <div class="hist-item"><div class="hist-dot ${m.tipo === 'saida' ? 'retirada' : 'devolucao'}"></div><div class="hist-body">
+      <div class="hist-title">${esc(m.itemId)} · ${esc(m.descricao)}</div>
+      <div class="hist-meta">${rot[m.tipo] || m.tipo} · <b>${fq(m.qtd)} ${esc(m.unidade)}</b> · SALDO ${fq(m.saldoApos)} · POR <b>${esc(m.por)}</b> · ${fmtData(m.em)}</div>
+      ${m.obraNome ? `<div class="hist-meta">🏗 ${esc(m.obraNome)}</div>` : ''}${m.motivo ? `<div class="hist-meta">MOTIVO: ${esc(m.motivo)}</div>` : ''}${m.obs ? `<div class="hist-meta">📝 ${esc(m.obs)}</div>` : ''}
+    </div></div>`).join('');
+}
+function exportMovsCSV() {
+  const rows = [['Data', 'Tipo', 'Código', 'Descrição', 'Qtd', 'Unidade', 'Saldo após', 'Responsável', 'Obra', 'Motivo', 'Obs']];
+  EST.movs().forEach(m => rows.push([fmtData(m.em), m.tipo, m.itemId, m.descricao, m.qtd, m.unidade, m.saldoApos, m.por, m.obraNome || '', m.motivo || '', m.obs || '']));
+  const csv = '﻿' + rows.map(r => r.map(c => '"' + String(c == null ? '' : c).replace(/"/g, '""') + '"').join(';')).join('\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+  a.download = 'movimentacoes_estoque_' + new Date().toISOString().slice(0, 10) + '.csv'; a.click();
 }
 
 // ── SERVICE WORKER ────────────────────────────────────────────────
