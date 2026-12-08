@@ -177,7 +177,7 @@ window.EST = {
         descricao: dados.descricao, unidade: dados.unidade,
         maximo: Number(dados.maximo) || 0, refs: dados.refs || [],
         endereco: dados.endereco || '', minimo: Number(dados.minimo) || 0,
-        saldo: contagem, ativo: true, criadoEm: agora, criadoPor: responsavel || quem(), conta: quem()
+        saldo: contagem, ativo: true, minimoDefinido: true, criadoEm: agora, criadoPor: responsavel || quem(), conta: quem()
       });
       tx.set(doc(movsCol), {
         tipo: 'contagem_inicial', itemId: codigo, descricao: dados.descricao, unidade: dados.unidade,
@@ -190,7 +190,7 @@ window.EST = {
 
   // Altera dados do item (nunca o saldo, o código ou a categoria)
   editarItem: async (codigo, campos) => {
-    const permitido = ['subcategoria','descricao','unidade','maximo','refs','endereco','minimo'];
+    const permitido = ['subcategoria','descricao','unidade','maximo','refs','endereco','minimo','minimoDefinido'];
     const upd = {};
     permitido.forEach(k => { if (k in campos) upd[k] = campos[k]; });
     await updateDoc(doc(db, 'alm_itens', codigo), upd);
@@ -209,13 +209,22 @@ window.EST = {
       else if (tipo === 'ajuste') novo = qtd; // qtd = quantidade contada
       else throw new Error('TIPO_INVALIDO');
       const agora = new Date().toISOString();
-      tx.update(ref, { saldo: novo });
+      const upd = { saldo: novo };
+      let pedidoBaixado = null;
+      // Entrada de mercadoria abate o pedido em aberto
+      if (tipo === 'entrada' && it.pedido && it.pedido.qtd > 0) {
+        const resta = Math.round((it.pedido.qtd - qtd) * 1000) / 1000;
+        upd.pedido = resta > 0 ? { ...it.pedido, qtd: resta } : null;
+        pedidoBaixado = Math.min(qtd, it.pedido.qtd);
+      }
+      tx.update(ref, upd);
       tx.set(doc(movsCol), {
         tipo, itemId: codigo, descricao: it.descricao, unidade: it.unidade,
         qtd: tipo === 'ajuste' ? (novo - it.saldo) : qtd, saldoAntes: it.saldo, saldoApos: novo,
         por: (info && info.por) || quem(), conta: quem(), em: agora,
         obraId: (info && info.obraId) || null, obraNome: (info && info.obraNome) || null,
-        motivo: (info && info.motivo) || '', obs: (info && info.obs) || ''
+        motivo: (info && info.motivo) || '', obs: (info && info.obs) || '',
+        pedidoBaixado
       });
       return novo;
     });
@@ -223,6 +232,9 @@ window.EST = {
 
   // Separação: grava o que já foi separado e a situação da demanda
   atualizarDemanda: async (obraId, campos) => { await updateDoc(doc(db, 'alm_demandas', obraId), campos); },
+  atualizarObra: async (obraId, campos) => { await updateDoc(doc(db, 'alm_obras', obraId), campos); },
+  // Compras: pedido feito (null = cancela)
+  marcarPedido: async (codigo, pedido) => { await updateDoc(doc(db, 'alm_itens', codigo), { pedido }); },
 
   // Grava a obra e a demanda importada (nova versão substitui a anterior)
   salvarImportacao: async (obra, demanda) => {
@@ -786,6 +798,7 @@ window.showLoadingOverlay = showLoadingOverlay;
       <div class="card"><h3>🧺 Separações pendentes</h3><div id="pnSep"></div></div>
       <div class="card"><h3>🔁 Últimas movimentações</h3><div id="pnMovs"></div></div>
     </div>
+    <div class="card" id="pnIncWrap" style="display:none"><h3>⚠️ Cadastros incompletos</h3><div class="imp-meta" style="margin:-6px 0 10px">Sem endereço ou sem estoque mínimo: não aparecem na ordem da separação nem entram em Compras por reposição. Clique para completar.</div><div id="pnInc"></div></div>
   </div>
 
   <!-- SEPARAÇÃO -->
@@ -797,7 +810,7 @@ window.showLoadingOverlay = showLoadingOverlay;
 
   <!-- COMPRAS -->
   <div class="page" id="page-compras">
-    <div class="pg-desc">Itens cujo saldo projetado (saldo − reservado para obras ainda não separadas) está abaixo do mínimo. A sugestão completa até o máximo (ou até o mínimo, se o item não tiver máximo).</div>
+    <div class="pg-desc">Itens cujo saldo projetado (saldo − reservado para obras ainda não separadas) está abaixo do mínimo. A sugestão completa até o máximo (sem máximo cadastrado, até o dobro do mínimo). Ao marcar o pedido, o item sai da lista e passa a aguardar entrega.</div>
     <div class="toolbar"><button class="btn btn-ghost" onclick="copiarCompras()">📋 Copiar lista</button><button class="btn btn-ghost" onclick="exportComprasCSV()">📥 Exportar CSV</button></div>
     <div id="comprasLista"></div>
   </div>
@@ -1101,8 +1114,8 @@ window.showLoadingOverlay = showLoadingOverlay;
       <div class="form-group" style="flex:1"><label>Ref. do fabricante</label><input type="text" id="itemRef" placeholder="EX: MZ-580310-00"></div>
     </div>
     <div style="display:flex;gap:10px">
-      <div class="form-group" style="flex:1"><label>Endereço</label><input type="text" id="itemEnd" placeholder="EX: ALM-01-E02-P03"></div>
-      <div class="form-group" style="flex:1"><label>Estoque mínimo</label><input type="number" id="itemMin" min="0" step="any" placeholder="0"></div>
+      <div class="form-group" style="flex:1"><label>Endereço *</label><input type="text" id="itemEnd" placeholder="Ex: E02-P03-G05"></div>
+      <div class="form-group" style="flex:1"><label>Estoque mínimo * (pode ser 0)</label><input type="number" id="itemMin" min="0" step="any" placeholder="Obrigatório"></div>
     </div>
     <div class="form-group" id="itemContagemWrap"><label>Contagem física agora (obrigatória)</label><input type="number" id="itemContagem" min="0" step="any" placeholder="CONTE NA PRATELEIRA"></div>
     <button class="btn btn-primary" id="btnItemOk" onclick="salvarItem()">Cadastrar e gerar código</button>
@@ -1142,6 +1155,19 @@ window.showLoadingOverlay = showLoadingOverlay;
     <div id="demLista" class="history-list"></div>
     <div id="demCorrecoes"></div>
     <button class="btn btn-ghost" onclick="closeModal()">Fechar</button>
+  </div>
+</div>
+
+<!-- MODAL: PEDIDO DE COMPRA -->
+<div class="overlay" id="pedidoOverlay">
+  <div class="modal" style="max-width:460px">
+    <div class="modal-title">🛒 Marcar pedido feito</div>
+    <div class="modal-tool-name" id="pedItem"></div>
+    <div class="modal-info">O item sai da lista de compras e fica em "aguardando entrega" até dar entrada.</div>
+    <div class="form-group"><label>Quantidade pedida (<span id="pedUn"></span>)</label><input type="number" id="pedQtd" min="0" step="any"></div>
+    <div class="form-group"><label>Fornecedor (opcional)</label><input type="text" id="pedForn" placeholder="Ex: Häfele, Leo Madeiras"></div>
+    <button class="btn btn-primary" onclick="confirmarPedido()">Confirmar pedido</button>
+    <button class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
   </div>
 </div>
 
@@ -1961,7 +1987,7 @@ function editarItem(codigo) {
   set('itemCat', it.categoria); document.getElementById('itemCat').disabled = true;
   set('itemSub', it.subcategoria); set('itemDesc', it.descricao); set('itemUn', it.unidade);
   set('itemMax', it.maximo || ''); const r = (it.refs || [])[0] || {};
-  set('itemFab', r.fabricante); set('itemRef', r.ref); set('itemEnd', it.endereco); set('itemMin', it.minimo || '');
+  set('itemFab', r.fabricante); set('itemRef', r.ref); set('itemEnd', it.endereco); set('itemMin', it.minimoDefinido ? (it.minimo || 0) : '');
   document.getElementById('itemContagemWrap').style.display = 'none';
   document.getElementById('itemAjusteWrap').style.display = 'block';
   document.getElementById('itemSaldoInfo').textContent = 'SALDO NO SISTEMA: ' + fq(it.saldo) + ' ' + it.unidade;
@@ -1990,6 +2016,9 @@ async function salvarItem() {
     refs: g('itemRef') ? [{ fabricante: g('itemFab').toUpperCase(), ref: g('itemRef').toUpperCase() }] : [],
   };
   if (!dados.subcategoria || !dados.descricao) { showToast('⚠️ Preencha subcategoria e descrição'); return; }
+  if (!dados.endereco) { showToast('⚠️ O endereço é obrigatório (onde o item fica guardado)'); document.getElementById('itemEnd').focus(); return; }
+  if (g('itemMin') === '') { showToast('⚠️ Informe o estoque mínimo (pode ser 0)'); document.getElementById('itemMin').focus(); return; }
+  dados.minimoDefinido = true;
   const dupRef = dados.refs[0] && EST.itens().find(i => i.codigo !== itemState.codigo && (i.refs || []).some(r => TS.norm(r.ref) === TS.norm(dados.refs[0].ref)));
   if (dupRef) { showToast('⚠️ Essa ref. já está no item ' + dupRef.codigo); return; }
   const dupDesc = EST.itens().find(i => i.codigo !== itemState.codigo && TS.norm(i.descricao) === TS.norm(dados.descricao));
@@ -2086,7 +2115,8 @@ function renderImportacao() {
   const anterior = EST.demandas().find(d => d.id === s.obra.id);
   document.getElementById('impObra').innerHTML = '🏗 <b>' + esc(s.obra.nome) + '</b> · VERSÃO ' + s.obra.versao + ' · ' + esc(s.arquivo) +
     '<br>' + s.totalExcel + ' LINHAS NO EXCEL → ' + L.length + ' ITENS DEPOIS DE LIMPAR E SOMAR' +
-    (anterior ? '<br>⚠️ ESTA OBRA JÁ TEM A VERSÃO ' + anterior.versao + ' IMPORTADA: A NOVA DEMANDA VAI SUBSTITUÍ-LA' : '');
+    (anterior ? '<br>⚠️ ESTA OBRA JÁ TEM A VERSÃO ' + anterior.versao + ' IMPORTADA: A NOVA DEMANDA VAI SUBSTITUÍ-LA' +
+      (Object.values(anterior.separado || {}).some(v => v > 0) ? '<br>✅ O QUE JÁ FOI SEPARADO DA V' + anterior.versao + ' É MANTIDO E DESCONTADO DA NOVA DEMANDA' : '') : '');
   document.getElementById('impResumo').innerHTML =
     `<span class="imp-pill" style="color:#f0a500">⏳ ${cont.pend} A REVISAR</span><span class="imp-pill" style="color:var(--green)">✅ ${cont.auto} RECONHECIDOS</span>` +
     `<span class="imp-pill">🆕 ${cont.cad} CADASTRADOS</span><span class="imp-pill">🔗 ${cont.lig} LIGADOS</span><span class="imp-pill" style="color:var(--red)">🚫 ${cont.exc} EXCLUÍDOS</span>`;
@@ -2122,7 +2152,7 @@ function cancelarImportacao() {
   if (cad) showConfirm('⚠️', 'Cancelar importação?', 'Os ' + cad + ' itens cadastrados agora continuam no catálogo. A demanda da obra não será gravada.', sair);
   else sair();
 }
-function montarDemanda(s) {
+function montarDemanda(s, anterior) {
   const porItem = new Map(), excluidas = [], correcoes = [];
   let auto = 0;
   s.linhas.forEach(l => {
@@ -2141,8 +2171,27 @@ function montarDemanda(s) {
     const x = porItem.get(k); x.qtd = Math.round((x.qtd + l.qtd) * 1000) / 1000; x.designacoes.push(l.chave);
   });
   const total = s.linhas.length;
-  return { versao: s.obra.versao, arquivo: s.arquivo, linhas: [...porItem.values()], excluidas, correcoes,
-    totalLinhas: total, linhasCorretas: auto, pctCorretas: total ? Math.round(auto / total * 100) : 0 };
+  const novas = [...porItem.values()];
+  // Versão nova: mantém o que já foi separado e registra o que mudou
+  const separado = {}, mudancas = [], excessos = [];
+  if (anterior) {
+    const antMap = new Map((anterior.linhas || []).map(l => [l.itemId, l]));
+    novas.forEach(l => { const a = antMap.get(l.itemId);
+      if (!a) mudancas.push({ itemId: l.itemId, descricao: l.descricao, unidade: l.unidade, antes: 0, depois: l.qtd });
+      else if (a.qtd !== l.qtd) mudancas.push({ itemId: l.itemId, descricao: l.descricao, unidade: l.unidade, antes: a.qtd, depois: l.qtd }); });
+    antMap.forEach((a, k) => { if (!porItem.has(k)) mudancas.push({ itemId: k, descricao: a.descricao, unidade: a.unidade, antes: a.qtd, depois: 0 }); });
+    Object.entries(anterior.separado || {}).forEach(([k, v]) => { if (!v) return; separado[k] = v;
+      const nova = porItem.get(k), necessario = nova ? nova.qtd : 0;
+      if (v > necessario) { const base = nova || antMap.get(k) || {};
+        excessos.push({ itemId: k, descricao: base.descricao || '', unidade: base.unidade || '', separado: v, necessario, sobra: Math.round((v - necessario) * 1000) / 1000 }); } });
+  }
+  const completo = novas.length > 0 && novas.every(l => (separado[l.itemId] || 0) >= l.qtd);
+  const algum = Object.values(separado).some(v => v > 0);
+  return { versao: s.obra.versao, arquivo: s.arquivo, linhas: novas, excluidas, correcoes,
+    totalLinhas: total, linhasCorretas: auto, pctCorretas: total ? Math.round(auto / total * 100) : 0,
+    separado, status: completo ? 'separada' : (algum ? 'parcial' : 'aguardando'), situacao: 'ativa',
+    versaoAnterior: anterior ? anterior.versao : null, mudancas, excessos,
+    ultimaSeparacao: (anterior && anterior.ultimaSeparacao) || null };
 }
 async function confirmarImportacao() {
   const s = impState; if (!s || s.linhas.some(l => !l.decisao)) return;
@@ -2150,7 +2199,7 @@ async function confirmarImportacao() {
   const gravar = async () => {
     const b = document.getElementById('btnImpOk'); b.disabled = true;
     try {
-      const dem = montarDemanda(s);
+      const dem = montarDemanda(s, anterior);
       await EST.salvarImportacao(s.obra, dem);
       impState = null; closeModal();
       showToast('✅ Demanda gravada · ' + dem.pctCorretas + '% das linhas vieram certas do TopSolid');
@@ -2162,28 +2211,76 @@ async function confirmarImportacao() {
 }
 
 // ── Demanda da obra
+const SITUACAO_TXT = { ativa: 'Ativa', concluida: 'Concluída', cancelada: 'Cancelada' };
+function statusDemandaTag(d) {
+  if (d.status === 'encerrada') return d.situacao === 'cancelada' ? '<span class="tag zero">Cancelada</span>' : '<span class="tag ok">Concluída</span>';
+  if (d.status === 'separada') return '<span class="tag ok">Separada</span>';
+  if (d.status === 'parcial') return '<span class="tag low">Separação parcial</span>';
+  return '<span class="tag info">Aguardando separação</span>';
+}
 function abrirDemanda(obraId) {
   const o = EST.obras().find(x => x.id === obraId), d = EST.demandas().find(x => x.id === obraId);
   if (!o || !d) return;
+  const sep = d.separado || {};
   let faltam = 0;
   const linhas = d.linhas.map(l => {
-    const it = itemPorCod(l.itemId); const saldo = it ? it.saldo : 0; const falta = Math.max(0, l.qtd - saldo);
+    const it = itemPorCod(l.itemId); const saldo = it ? it.saldo : 0; const ja = sep[l.itemId] || 0;
+    const pend = d.status === 'encerrada' ? 0 : Math.max(0, l.qtd - ja); const falta = Math.max(0, pend - saldo);
     if (falta > 0) faltam++;
-    return { ...l, saldo, falta, endereco: it ? it.endereco : '' };
-  }).sort((a, b) => (b.falta > 0) - (a.falta > 0) || a.itemId.localeCompare(b.itemId));
-  document.getElementById('demTitulo').textContent = '🏗 ' + o.nome;
-  document.getElementById('demInfo').innerHTML = 'VERSÃO ' + d.versao + ' · IMPORTADA ' + fmtData(d.importadoEm) + ' · ' + esc(d.arquivo || '') +
-    '<br>' + linhas.length + ' ITENS A SEPARAR · <b style="color:' + (faltam ? 'var(--red)' : 'var(--green)') + '">' + (faltam ? faltam + ' COM FALTA NO ESTOQUE' : 'TUDO DISPONÍVEL') + '</b>' +
-    ' · ' + d.pctCorretas + '% DAS LINHAS VIERAM CERTAS DO TOPSOLID';
-  document.getElementById('demLista').innerHTML = linhas.map(l => `<div class="imp-row ${l.falta > 0 ? 'exc' : 'ok'}" style="opacity:1">
+    return { ...l, saldo, ja, pend, falta, endereco: it ? it.endereco : '' };
+  }).sort((a, b) => (b.falta > 0) - (a.falta > 0) || (b.pend > 0) - (a.pend > 0) || a.itemId.localeCompare(b.itemId));
+  document.getElementById('demTitulo').innerHTML = '🏗 ' + esc(o.nome) + ' &nbsp;' + statusDemandaTag(d);
+  document.getElementById('demInfo').innerHTML = 'Versão ' + d.versao + (d.versaoAnterior ? ' (substituiu a V' + d.versaoAnterior + ')' : '') + ' · importada ' + fmtData(d.importadoEm) + ' · ' + esc(d.arquivo || '') +
+    '<br>' + linhas.length + ' itens · ' + linhas.filter(l => l.pend > 0).length + ' pendentes de separação · ' +
+    (d.status === 'encerrada' ? 'obra encerrada' : '<b style="color:' + (faltam ? 'var(--red)' : 'var(--green)') + '">' + (faltam ? faltam + ' com falta no estoque' : 'tudo disponível') + '</b>') +
+    ' · ' + d.pctCorretas + '% das linhas vieram certas do TopSolid';
+  let html = '';
+  const exc = d.excessos || [];
+  if (exc.length) html += `<div class="imp-row exc" style="opacity:1;margin-bottom:10px"><div class="imp-nome">⚠️ Separado a mais na versão anterior</div>
+    <div class="imp-meta">A versão nova precisa de menos do que já saiu. Esse material deve voltar ao estoque: dê uma <b>entrada</b> com a observação "sobra ${esc(o.nome)}".</div>
+    ${exc.map(x => `<div class="imp-meta">• <b>${esc(x.itemId)}</b> ${esc(x.descricao)}: separado ${fq(x.separado)}, precisa ${fq(x.necessario)} → <b>volta ${fq(x.sobra)} ${esc(x.unidade)}</b></div>`).join('')}</div>`;
+  const mud = d.mudancas || [];
+  if (mud.length) html += `<div class="imp-row pend" style="margin-bottom:10px"><div class="imp-nome">🔄 O que mudou da V${d.versaoAnterior} para a V${d.versao}</div>
+    ${mud.map(m => `<div class="imp-meta">• <b>${esc(m.itemId)}</b> ${esc(m.descricao)}: ${m.antes === 0 ? '<b>novo</b> · ' + fq(m.depois) : m.depois === 0 ? '<b>saiu do projeto</b> (era ' + fq(m.antes) + ')' : fq(m.antes) + ' → <b>' + fq(m.depois) + '</b>'} ${esc(m.unidade)}</div>`).join('')}</div>`;
+  html += linhas.map(l => `<div class="imp-row ${l.falta > 0 ? 'exc' : 'ok'}" style="opacity:1">
       <div class="imp-top"><div class="imp-nome">${esc(l.itemId)} · ${esc(l.descricao)}</div><div class="imp-qtd">${fq(l.qtd)} ${esc(l.unidade)}</div></div>
-      <div class="imp-meta">SALDO ${fq(l.saldo)} ${esc(l.unidade)}${l.falta > 0 ? ' · <b style="color:var(--red)">FALTAM ' + fq(l.falta) + '</b>' : ' · ✅ DISPONÍVEL'}${l.endereco ? ' · 📍 ' + esc(l.endereco) : ''}</div></div>`).join('');
+      <div class="imp-meta">${l.ja ? 'Separado ' + fq(l.ja) + ' · ' : ''}${l.pend > 0 ? 'Falta separar ' + fq(l.pend) + ' · saldo ' + fq(l.saldo) + (l.falta > 0 ? ' · <b style="color:var(--red)">faltam ' + fq(l.falta) + ' no estoque</b>' : ' · ✅ disponível') : '✅ separado'}${l.endereco ? ' · 📍 ' + esc(l.endereco) : ''}</div></div>`).join('');
+  document.getElementById('demLista').innerHTML = html;
   const cor = d.correcoes || [];
-  document.getElementById('demCorrecoes').innerHTML = cor.length === 0 ? '' :
+  const acoes = d.status === 'encerrada'
+    ? `<button class="btn btn-ghost" onclick="reabrirObra('${esc(obraId)}')">↺ Reabrir obra</button>`
+    : `<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-ghost" style="flex:1" onclick="encerrarObra('${esc(obraId)}','concluida')">✅ Concluir obra</button><button class="btn btn-ghost" style="flex:1;color:var(--red);border-color:var(--red)" onclick="encerrarObra('${esc(obraId)}','cancelada')">🚫 Cancelar obra</button></div>`;
+  document.getElementById('demCorrecoes').innerHTML = (cor.length === 0 ? '' :
     `<div class="divider"></div><div style="font-size:13px;font-weight:600;margin-bottom:8px">🔧 CORREÇÕES NO TOPSOLID (${cor.length})</div>
      <div class="history-list">${cor.map(c => `<div class="imp-row pend"><div class="imp-nome">${esc(c.designacao)}</div><div class="imp-meta">${esc(c.acao)}</div></div>`).join('')}</div>
-     <button class="btn btn-ghost" onclick="copiarCorrecoes('${esc(obraId)}')">📋 COPIAR LISTA DE CORREÇÕES</button>`;
+     <button class="btn btn-ghost" onclick="copiarCorrecoes('${esc(obraId)}')">📋 COPIAR LISTA DE CORREÇÕES</button>`) +
+    `<div class="divider"></div><div style="font-size:13px;font-weight:600;margin-bottom:4px">SITUAÇÃO DA OBRA</div>
+     <div class="imp-meta" style="margin-bottom:6px">Ao encerrar, o que ainda não foi separado deixa de reservar estoque e sai de Separação e de Compras.</div>${acoes}`;
   document.getElementById('demandaOverlay').classList.add('open');
+}
+function encerrarObra(obraId, situacao) {
+  requireAdmin(() => {
+    const o = EST.obras().find(x => x.id === obraId) || { nome: obraId };
+    const d = EST.demandas().find(x => x.id === obraId); if (!d) return;
+    const pend = pendentesDaDemanda(d).length;
+    showConfirm(situacao === 'cancelada' ? '🚫' : '✅', (situacao === 'cancelada' ? 'Cancelar ' : 'Concluir ') + o.nome + '?',
+      (pend ? pend + ' itens ainda não separados deixam de reservar estoque. ' : '') + 'Dá para reabrir depois, se precisar.', async () => {
+        const agora = new Date().toISOString(), por = window.currentUserEmail ? window.currentUserEmail() : '';
+        await EST.atualizarDemanda(obraId, { status: 'encerrada', situacao, encerradaEm: agora, encerradaPor: por, statusAntesEncerrar: d.status || 'aguardando' });
+        await EST.atualizarObra(obraId, { situacao });
+        showToast(situacao === 'cancelada' ? '🚫 Obra cancelada' : '✅ Obra concluída');
+      });
+  });
+}
+function reabrirObra(obraId) {
+  requireAdmin(async () => {
+    const d = EST.demandas().find(x => x.id === obraId); if (!d) return;
+    const sep = d.separado || {};
+    const completo = d.linhas.every(l => (sep[l.itemId] || 0) >= l.qtd), algum = Object.values(sep).some(v => v > 0);
+    await EST.atualizarDemanda(obraId, { status: completo ? 'separada' : (algum ? 'parcial' : 'aguardando'), situacao: 'ativa' });
+    await EST.atualizarObra(obraId, { situacao: 'ativa' });
+    closeModal(); showToast('↺ Obra reaberta'); setTimeout(() => abrirDemanda(obraId), 300);
+  });
 }
 function copiarCorrecoes(obraId) {
   const d = EST.demandas().find(x => x.id === obraId); if (!d) return;
@@ -2194,14 +2291,13 @@ function copiarCorrecoes(obraId) {
 // ── Listas do Admin
 function renderAdminObras() {
   const el = document.getElementById('adminObrasList'); if (!el) return;
-  const obras = [...EST.obras()].sort((a, b) => (b.atualizadaEm || '').localeCompare(a.atualizadaEm || ''));
-  el.innerHTML = obras.length === 0 ? '<div class="empty"><div class="e-icon">🏗</div><p>NENHUMA OBRA IMPORTADA</p></div>' : obras.map(o => {
-    const d = EST.demandas().find(x => x.id === o.id); if (!d) return '';
-    const faltam = d.linhas.filter(l => { const it = itemPorCod(l.itemId); return l.qtd > (it ? it.saldo : 0); }).length;
-    return `<div class="hist-item" style="cursor:pointer" onclick="abrirDemanda('${esc(o.id)}')"><div class="hist-dot ${faltam ? 'retirada' : 'devolucao'}"></div>
-      <div class="hist-body"><div class="hist-title">${esc(o.nome)} · V${d.versao}</div>
-      <div class="hist-meta">${d.linhas.length} ITENS · ${faltam ? faltam + ' COM FALTA' : 'TUDO DISPONÍVEL'} · ${d.pctCorretas}% CERTO NO TOPSOLID · ${fmtData(d.importadoEm)}</div></div></div>`;
-  }).join('');
+  const ordem = d => !d ? 9 : d.status === 'encerrada' ? 3 : d.status === 'separada' ? 2 : 1;
+  const obras = [...EST.obras()].map(o => ({ o, d: EST.demandas().find(x => x.id === o.id) })).filter(x => x.d)
+    .sort((a, b) => ordem(a.d) - ordem(b.d) || (b.o.atualizadaEm || '').localeCompare(a.o.atualizadaEm || ''));
+  el.innerHTML = obras.length === 0 ? '<div class="card" style="text-align:center;color:var(--muted);padding:40px">Nenhuma obra importada.</div>' :
+    `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Obra</th><th>Versão</th><th>Importada</th><th class="num">Itens</th><th class="num">A separar</th><th>Situação</th><th class="num">% certo no TopSolid</th></tr></thead><tbody>` +
+    obras.map(({ o, d }) => `<tr class="click" onclick="abrirDemanda('${esc(o.id)}')"><td><b>${esc(o.nome)}</b></td><td>V${d.versao}</td><td>${fmtData(d.importadoEm)}</td>
+      <td class="num">${d.linhas.length}</td><td class="num">${pendentesDaDemanda(d).length || '—'}</td><td>${statusDemandaTag(d)}</td><td class="num">${d.pctCorretas}%</td></tr>`).join('') + '</tbody></table></div>';
 }
 function renderAdminItens() {
   const el = document.getElementById('adminItensList'); if (!el) return;
@@ -2274,7 +2370,7 @@ function buscaGlobal(v) {
 
 // ── Cálculos: reservado, disponível, compras
 function pendentesDaDemanda(d) {
-  if (d.status === 'separada') return [];
+  if (d.status === 'separada' || d.status === 'encerrada') return [];
   const sep = d.separado || {};
   return d.linhas.map(l => ({ ...l, pendente: Math.max(0, Math.round((l.qtd - (sep[l.itemId] || 0)) * 1000) / 1000) })).filter(l => l.pendente > 0);
 }
@@ -2286,13 +2382,16 @@ function reservas() {
 function listaCompras() {
   const r = reservas();
   return EST.itens().filter(i => i.ativo !== false).map(i => {
-    const reservado = r[i.codigo] || 0, proj = i.saldo - reservado;
-    const min = i.minimo || 0, max = i.maximo || 0, alvo = max > 0 ? max : min;
+    const reservado = r[i.codigo] || 0, pedido = (i.pedido && i.pedido.qtd) || 0, proj = i.saldo - reservado + pedido;
+    // Ponto de reposição = mínimo. Compra até o máximo; sem máximo, até o dobro do mínimo.
+    const min = i.minimo || 0, max = i.maximo || 0, alvo = max > 0 ? max : min * 2;
     const precisa = proj < 0 || (min > 0 && proj <= min);
     const sugerido = precisa ? Math.max(Math.ceil(alvo - proj), Math.ceil(-proj), 0) : 0;
-    return { ...i, reservado, proj, sugerido, precisa };
-  }).filter(i => i.precisa).sort((a, b) => a.proj - b.proj);
+    return { ...i, reservado, pedidoQtd: pedido, proj, sugerido, precisa };
+  }).filter(i => i.precisa && i.sugerido > 0).sort((a, b) => a.proj - b.proj);
 }
+function pedidosAbertos() { return EST.itens().filter(i => i.pedido && i.pedido.qtd > 0).sort((a, b) => (a.pedido.em || '').localeCompare(b.pedido.em || '')); }
+function cadastrosIncompletos() { return EST.itens().filter(i => i.ativo !== false && (!i.endereco || !i.minimoDefinido)); }
 function situacao(i, reservado) {
   const disp = i.saldo - reservado;
   if (i.saldo <= 0) return '<span class="tag zero">Sem estoque</span>';
@@ -2352,6 +2451,9 @@ function renderPainel() {
   document.getElementById('pnSep').innerHTML = seps.length === 0 ? '<div style="color:var(--muted);font-size:14px">Nenhuma separação pendente.</div>' :
     seps.map(d => { const o = EST.obras().find(x => x.id === d.id) || { nome: d.id }; const p = pendentesDaDemanda(d);
       return `<div class="hist-item" style="cursor:pointer;margin-bottom:8px" onclick="nav('separacao');abrirSeparacao('${esc(d.id)}')"><div class="hist-dot retirada" style="background:var(--amber)"></div><div class="hist-body"><div class="hist-title">${esc(o.nome)}</div><div class="hist-meta">${p.length} itens a separar · ${d.status === 'parcial' ? 'separação parcial' : 'aguardando'}</div></div></div>`; }).join('');
+  const inc = cadastrosIncompletos();
+  document.getElementById('pnIncWrap').style.display = inc.length ? 'block' : 'none';
+  document.getElementById('pnInc').innerHTML = inc.map(i => `<div class="hist-item" style="cursor:pointer;margin-bottom:8px" onclick="requireAdmin(()=>editarItem('${esc(i.codigo)}'))"><div class="hist-dot" style="background:var(--amber)"></div><div class="hist-body"><div class="hist-title"><span style="font-family:'DM Mono';color:var(--accent2)">${esc(i.codigo)}</span> ${esc(i.descricao)}</div><div class="hist-meta">Falta: ${[!i.endereco ? 'endereço' : '', !i.minimoDefinido ? 'estoque mínimo' : ''].filter(Boolean).join(' e ')}</div></div></div>`).join('');
   const movs = EST.movs().slice(0, 6);
   document.getElementById('pnMovs').innerHTML = movs.length === 0 ? '<div style="color:var(--muted);font-size:14px">Nenhuma movimentação ainda.</div>' :
     movs.map(m => `<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px"><span><span class="cod" style="font-family:'DM Mono';color:var(--accent2)">${esc(m.itemId)}</span> ${esc(m.descricao)}</span><span style="white-space:nowrap;color:${m.tipo === 'saida' ? 'var(--red)' : 'var(--green)'}">${m.tipo === 'saida' ? '−' : m.tipo === 'ajuste' ? '±' : '+'}${fq(Math.abs(m.qtd))} ${esc(m.unidade)}</span></div>`).join('');
@@ -2431,12 +2533,45 @@ async function finalizarSeparacao() {
 // ── Compras
 function renderCompras() {
   const el = document.getElementById('comprasLista'); if (!el) return;
-  const L = listaCompras();
-  el.innerHTML = L.length === 0 ? '<div class="card" style="text-align:center;color:var(--muted);padding:40px">✅ Nada para comprar. Todos os itens estão acima do mínimo.</div>' :
-    `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Código</th><th>Descrição</th><th>Fabricante / ref.</th><th class="num">Saldo</th><th class="num">Reservado</th><th class="num">Projetado</th><th class="num">Mín / Máx</th><th class="num">Comprar</th></tr></thead><tbody>` +
-    L.map(i => { const r = (i.refs || [])[0]; return `<tr class="click" onclick="requireAdmin(()=>editarItem('${esc(i.codigo)}'))"><td class="cod">${esc(i.codigo)}</td><td><b>${esc(i.descricao)}</b></td><td>${r ? esc((r.fabricante ? r.fabricante + ' · ' : '') + r.ref) : '—'}</td>
-      <td class="num">${fq(i.saldo)}</td><td class="num">${i.reservado ? fq(i.reservado) : '—'}</td><td class="num" style="color:${i.proj < 0 ? 'var(--red)' : 'var(--amber)'};font-weight:700">${fq(i.proj)}</td>
-      <td class="num">${fq(i.minimo || 0)} / ${i.maximo ? fq(i.maximo) : '—'}</td><td class="num"><b style="font-size:16px">${fq(i.sugerido)}</b> ${esc(i.unidade)}</td></tr>`; }).join('') + '</tbody></table></div>';
+  const L = listaCompras(), P = pedidosAbertos();
+  let html = L.length === 0 ? '<div class="card" style="text-align:center;color:var(--muted);padding:40px">✅ Nada para comprar agora.</div>' :
+    `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Código</th><th>Descrição</th><th>Fabricante / ref.</th><th class="num">Saldo</th><th class="num">Reservado</th><th class="num">Já pedido</th><th class="num">Projetado</th><th class="num">Mín / Máx</th><th class="num">Comprar</th><th></th></tr></thead><tbody>` +
+    L.map(i => { const r = (i.refs || [])[0]; return `<tr><td class="cod">${esc(i.codigo)}</td><td><b>${esc(i.descricao)}</b></td><td>${r ? esc((r.fabricante ? r.fabricante + ' · ' : '') + r.ref) : '—'}</td>
+      <td class="num">${fq(i.saldo)}</td><td class="num">${i.reservado ? fq(i.reservado) : '—'}</td><td class="num">${i.pedidoQtd ? fq(i.pedidoQtd) : '—'}</td>
+      <td class="num" style="color:${i.proj < 0 ? 'var(--red)' : 'var(--amber)'};font-weight:700">${fq(i.proj)}</td>
+      <td class="num">${fq(i.minimo || 0)} / ${i.maximo ? fq(i.maximo) : '—'}</td><td class="num"><b style="font-size:16px">${fq(i.sugerido)}</b> ${esc(i.unidade)}</td>
+      <td><button class="btn-sm" style="border-color:var(--accent2);color:var(--accent2);white-space:nowrap" onclick="abrirPedido('${esc(i.codigo)}',${i.sugerido})">🛒 Marcar pedido</button></td></tr>`; }).join('') + '</tbody></table></div>';
+  html += `<h3 style="font-size:15px;margin:26px 0 12px">📦 Pedidos aguardando entrega (${P.length})</h3>` + (P.length === 0
+    ? '<div class="card" style="color:var(--muted)">Nenhum pedido em aberto. Ao marcar um pedido, ele aparece aqui até a mercadoria dar entrada.</div>'
+    : `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Código</th><th>Descrição</th><th class="num">Falta chegar</th><th>Fornecedor</th><th>Pedido em</th><th>Por</th><th></th></tr></thead><tbody>` +
+      P.map(i => `<tr><td class="cod">${esc(i.codigo)}</td><td><b>${esc(i.descricao)}</b></td><td class="num"><b>${fq(i.pedido.qtd)}</b> ${esc(i.unidade)}</td><td>${esc(i.pedido.fornecedor || '—')}</td>
+        <td>${fmtData(i.pedido.em)}</td><td>${esc(i.pedido.por || '')}</td><td><button class="btn-sm del" onclick="cancelarPedido('${esc(i.codigo)}')">Cancelar</button></td></tr>`).join('') + '</tbody></table></div>');
+  html += '<div class="imp-meta" style="margin-top:10px">A entrada da mercadoria (Estoque → item → Entrada) abate automaticamente o pedido.</div>';
+  el.innerHTML = html;
+}
+function abrirPedido(codigo, sugerido) {
+  const it = itemPorCod(codigo); if (!it) return;
+  document.getElementById('pedItem').textContent = it.codigo + ' · ' + it.descricao;
+  document.getElementById('pedUn').textContent = it.unidade;
+  document.getElementById('pedQtd').value = sugerido || '';
+  document.getElementById('pedForn').value = (it.pedido && it.pedido.fornecedor) || '';
+  document.getElementById('pedidoOverlay').dataset.codigo = codigo;
+  document.getElementById('pedidoOverlay').classList.add('open');
+}
+async function confirmarPedido() {
+  const codigo = document.getElementById('pedidoOverlay').dataset.codigo, it = itemPorCod(codigo); if (!it) return;
+  const qtd = parseFloat(document.getElementById('pedQtd').value);
+  if (!qtd || qtd <= 0) { showToast('⚠️ Informe a quantidade pedida'); return; }
+  const ja = (it.pedido && it.pedido.qtd) || 0;
+  const pedido = { qtd: Math.round((ja + qtd) * 1000) / 1000, fornecedor: document.getElementById('pedForn').value.trim().toUpperCase(),
+    em: new Date().toISOString(), por: window.currentUserEmail ? window.currentUserEmail() : '' };
+  try { await EST.marcarPedido(codigo, pedido); closeModal(); showToast('🛒 Pedido registrado · ' + fq(pedido.qtd) + ' ' + it.unidade + ' a chegar'); }
+  catch (e) { showToast('❌ ' + e.message); }
+}
+function cancelarPedido(codigo) {
+  const it = itemPorCod(codigo); if (!it) return;
+  showConfirm('🛒', 'Cancelar pedido?', it.descricao + ': ' + fq(it.pedido.qtd) + ' ' + it.unidade + ' deixam de ser esperados. O item volta para a lista de compras se continuar abaixo do mínimo.',
+    async () => { await EST.marcarPedido(codigo, null); showToast('Pedido cancelado'); });
 }
 function textoCompras() {
   return 'LISTA DE COMPRAS — ' + new Date().toLocaleDateString('pt-BR') + '\n' + listaCompras().map(i => { const r = (i.refs || [])[0];
@@ -2444,8 +2579,8 @@ function textoCompras() {
 }
 function copiarCompras() { navigator.clipboard.writeText(textoCompras()).then(() => showToast('📋 Lista copiada'), () => showToast('❌ Não consegui copiar')); }
 function exportComprasCSV() {
-  const rows = [['Código', 'Descrição', 'Fabricante', 'Ref', 'Saldo', 'Reservado', 'Projetado', 'Mínimo', 'Máximo', 'Comprar', 'Unidade']];
-  listaCompras().forEach(i => { const r = (i.refs || [])[0] || {}; rows.push([i.codigo, i.descricao, r.fabricante || '', r.ref || '', i.saldo, i.reservado, i.proj, i.minimo || 0, i.maximo || '', i.sugerido, i.unidade]); });
+  const rows = [['Código', 'Descrição', 'Fabricante', 'Ref', 'Saldo', 'Reservado', 'Já pedido', 'Projetado', 'Mínimo', 'Máximo', 'Comprar', 'Unidade']];
+  listaCompras().forEach(i => { const r = (i.refs || [])[0] || {}; rows.push([i.codigo, i.descricao, r.fabricante || '', r.ref || '', i.saldo, i.reservado, i.pedidoQtd, i.proj, i.minimo || 0, i.maximo || '', i.sugerido, i.unidade]); });
   const csv = '﻿' + rows.map(r => r.map(c => '"' + String(c == null ? '' : c).replace(/"/g, '""') + '"').join(';')).join('\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
   a.download = 'lista_compras_' + new Date().toISOString().slice(0, 10) + '.csv'; a.click();
