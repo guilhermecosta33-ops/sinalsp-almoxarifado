@@ -196,7 +196,7 @@ window.EST = {
         codigo, categoria: cat, subcategoria: dados.subcategoria || '',
         descricao: dados.descricao, unidade: dados.unidade,
         maximo: Number(dados.maximo) || 0, refs: dados.refs || [],
-        endereco: dados.endereco || '', minimo: Number(dados.minimo) || 0,
+        endereco: dados.endereco || '', minimo: Number(dados.minimo) || 0, complementos: dados.complementos || [],
         saldo: contagem, ativo: true, minimoDefinido: true, criadoEm: agora, criadoPor: responsavel || quem(), conta: emailAtual()
       });
       tx.set(doc(movsCol), {
@@ -210,7 +210,7 @@ window.EST = {
 
   // Altera dados do item (nunca o saldo, o código ou a categoria)
   editarItem: async (codigo, campos) => {
-    const permitido = ['subcategoria','descricao','unidade','maximo','refs','endereco','minimo','minimoDefinido'];
+    const permitido = ['subcategoria','descricao','unidade','maximo','refs','endereco','minimo','minimoDefinido','complementos'];
     const upd = {};
     permitido.forEach(k => { if (k in campos) upd[k] = campos[k]; });
     await updateDoc(doc(db, 'alm_itens', codigo), upd);
@@ -891,7 +891,7 @@ window.showLoadingOverlay = showLoadingOverlay;
   <!-- COMPRAS -->
   <div class="page" id="page-compras">
     <div class="pg-desc">Itens cujo saldo projetado (saldo − reservado para obras ainda não separadas) está abaixo do mínimo. A sugestão completa até o máximo (sem máximo cadastrado, até o dobro do mínimo). Ao marcar o pedido, o item sai da lista e passa a aguardar entrega.</div>
-    <div class="toolbar"><button class="btn btn-ghost" onclick="copiarCompras()">📋 Copiar lista</button><button class="btn btn-ghost" onclick="exportComprasCSV()">📥 Exportar CSV</button></div>
+    <div class="toolbar"><button class="btn btn-success" onclick="whatsCompras()">💬 Enviar no WhatsApp</button><button class="btn btn-ghost" onclick="copiarCompras()">📋 Copiar lista</button><button class="btn btn-ghost" onclick="exportComprasCSV()">📥 Exportar CSV</button></div>
     <div id="comprasLista"></div>
   </div>
 
@@ -966,13 +966,16 @@ window.showLoadingOverlay = showLoadingOverlay;
     <!-- MAPA DO ALMOXARIFADO -->
     <div class="divider"></div>
     <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">🗺 MAPA DO ALMOXARIFADO</div>
-    <div class="imp-meta" style="margin-bottom:12px">Cada estante (E01, E02…) ou área (R01 = rack de chapas/perfis) com o número de prateleiras e de gavetas por prateleira. Os endereços do cadastro só podem ser escolhidos daqui. Prateleiras são contadas de baixo para cima e gavetas da esquerda para a direita. Use 0 gavetas para prateleira sem gaveta.</div>
+    <div class="imp-meta" style="margin-bottom:12px">Cada estante (E01, E02…) ou área (R01 = suporte de perfis) com as posições de cada prateleira. Endereço: <b>E02-P03-C05</b> = Estante 02, Prateleira 03, Compartimento/posição 05. Prateleiras contadas de baixo para cima (P01 = rente ao chão) e posições da esquerda para a direita. Os endereços do cadastro só podem ser escolhidos daqui. Dá para editar depois: aumentar sempre; diminuir só se a posição estiver vazia.</div>
     <div id="mapaLista" style="margin-bottom:12px"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
       <div class="form-group" style="margin:0"><label>Código</label><input type="text" id="mapaCod" placeholder="E01" style="width:90px"></div>
-      <div class="form-group" style="margin:0"><label>Prateleiras</label><input type="number" id="mapaPrat" min="1" max="20" placeholder="5" style="width:110px"></div>
-      <div class="form-group" style="margin:0"><label>Gavetas por prateleira</label><input type="number" id="mapaGav" min="0" max="40" placeholder="0" style="width:160px"></div>
-      <button class="btn btn-ghost" style="width:auto;margin:0" onclick="adicionarEstante()">+ Adicionar estante</button>
+      <div class="form-group" style="margin:0"><label>Nº de prateleiras</label><input type="number" id="mapaPrat" min="1" max="20" placeholder="5" style="width:130px" oninput="gerarCamposPrat()"></div>
+    </div>
+    <div id="mapaPosBox" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px"></div>
+    <div style="display:flex;gap:8px;margin-bottom:8px">
+      <button class="btn btn-ghost" id="btnMapa" style="width:auto;margin:0" onclick="salvarEstante()">+ Adicionar estante</button>
+      <button class="btn btn-ghost" id="btnMapaCancel" style="width:auto;margin:0;display:none" onclick="cancelarEdicaoEstante()">Cancelar edição</button>
     </div>
 
     <div class="divider"></div>
@@ -1225,6 +1228,14 @@ window.showLoadingOverlay = showLoadingOverlay;
         <div style="display:flex;gap:6px"><select id="endEst" onchange="endMudou('est')" style="flex:1"></select><select id="endPrat" onchange="endMudou('prat')" style="flex:1"></select><select id="endGav" onchange="endMudou('gav')" style="flex:1"></select></div>
         <div class="imp-meta" id="endAviso"></div></div>
       <div class="form-group" style="flex:1"><label>Estoque mínimo * (pode ser 0)</label><input type="number" id="itemMin" min="0" step="any" placeholder="Obrigatório"></div>
+    </div>
+    <div class="form-group" style="border:1px dashed var(--border);border-radius:10px;padding:10px 12px">
+      <label>🔗 Sempre levar junto <span style="font-weight:400;color:var(--muted)">(itens que o TopSolid não exporta, ex.: capa do caneco)</span></label>
+      <div id="complLista" style="margin:6px 0"></div>
+      <div style="display:flex;gap:6px;align-items:center"><select id="complItem" style="flex:3"></select>
+        <input type="number" id="complQtd" min="0" step="any" value="1" style="flex:0 0 80px" title="Quantidade por unidade deste item">
+        <span style="font-size:12px;color:var(--muted);white-space:nowrap">por unidade</span>
+        <button type="button" class="btn-sm" onclick="addComplemento()">+ Incluir</button></div>
     </div>
     <div class="form-group" id="itemContagemWrap"><label>Contagem física agora (obrigatória)</label><input type="number" id="itemContagem" min="0" step="any" placeholder="CONTE NA PRATELEIRA"></div>
     <button class="btn btn-primary" id="btnItemOk" onclick="salvarItem()">Cadastrar e gerar código</button>
@@ -2036,7 +2047,7 @@ function abrirMov(codigo) {
   const dest = document.getElementById('movDestino');
   dest.innerHTML = '<option value="">ESCOLHA A OBRA...</option><option value="__INTERNO__">🏭 USO INTERNO</option>' +
     [...EST.obras()].sort((a, b) => (b.atualizadaEm || '').localeCompare(a.atualizadaEm || '')).map(o => `<option value="${esc(o.id)}">🏗 ${esc(o.nome)}</option>`).join('');
-  document.getElementById('movEmpGrid').innerHTML = DB.emps().map(e =>
+  document.getElementById('movEmpGrid').innerHTML = !DB.emps().length ? '<div class="imp-meta" style="grid-column:1/-1">⚠️ Nenhum funcionário cadastrado. Peça ao administrador para cadastrar em <b>Cadastros e ajustes → Funcionários</b>.</div>' : DB.emps().map(e =>
     `<div class="emp-btn" data-emp="${esc(e.name)}" onclick="selMovEmp(this)"><span class="emp-icon">${e.icon || '👷'}</span>${esc(e.name)}</div>`).join('');
   setMovTipo(movState.tipo);
   document.getElementById('movOverlay').classList.add('open');
@@ -2099,6 +2110,7 @@ function abrirCadastroItem(pre) {
   document.getElementById('itemAjusteWrap').style.display = 'none';
   document.getElementById('btnItemOk').textContent = 'Cadastrar e gerar código';
   preencherSubcats(pre.subcategoria);
+  prepararComplementos([]);
   abrirOverlayItem();
 }
 function editarItem(codigo) {
@@ -2117,8 +2129,36 @@ function editarItem(codigo) {
   set('ajusteQtd', ''); set('ajusteMotivo', '');
   document.getElementById('btnItemOk').textContent = 'Salvar alterações';
   preencherSubcats(it.subcategoria);
+  prepararComplementos(it.complementos);
   abrirOverlayItem();
 }
+// ── Complementos: itens fixos que sempre acompanham outro (ex.: capa do caneco da dobradiça)
+function prepararComplementos(lista) {
+  itemState.complementos = (lista || []).map(c => ({ item: c.item, qtd: c.qtd }));
+  const sel = document.getElementById('complItem');
+  sel.innerHTML = '<option value="">ESCOLHA O ITEM COMPLEMENTAR...</option>' + EST.itens().filter(i => i.ativo !== false && i.codigo !== itemState.codigo)
+    .sort((a, b) => a.codigo.localeCompare(b.codigo)).map(i => `<option value="${esc(i.codigo)}">${esc(i.codigo)} · ${esc(i.descricao)}</option>`).join('');
+  document.getElementById('complQtd').value = 1;
+  renderComplementos();
+}
+function renderComplementos() {
+  const L = itemState.complementos || [];
+  document.getElementById('complLista').innerHTML = !L.length ? '<div class="imp-meta">Nenhum. Ao importar a obra, só vai o que vier do TopSolid.</div>' :
+    L.map((c, k) => { const it = itemPorCod(c.item);
+      return `<div class="imp-meta" style="display:flex;align-items:center;gap:8px;margin:3px 0">↳ <b>${fq(c.qtd)}</b> × <span class="cod">${esc(c.item)}</span> ${esc(it ? it.descricao : '(item não encontrado)')} <span>por unidade</span>
+        <button type="button" class="btn-sm del" style="margin-left:auto" onclick="remComplemento(${k})">Remover</button></div>`; }).join('');
+}
+function addComplemento() {
+  const cod = document.getElementById('complItem').value, q = parseFloat(document.getElementById('complQtd').value);
+  if (!cod) { showToast('⚠️ Escolha o item complementar'); return; }
+  if (!q || q <= 0) { showToast('⚠️ Informe a quantidade por unidade'); return; }
+  const comp = itemPorCod(cod);
+  if (comp && (comp.complementos || []).length) { showToast('⚠️ ' + cod + ' já tem complementos próprios. Complemento de complemento não é permitido.'); return; }
+  const L = itemState.complementos = itemState.complementos || [];
+  const ja = L.find(c => c.item === cod); if (ja) ja.qtd = q; else L.push({ item: cod, qtd: q });
+  document.getElementById('complItem').value = ''; renderComplementos();
+}
+function remComplemento(k) { itemState.complementos.splice(k, 1); renderComplementos(); }
 function abrirOverlayItem() {
   // A revisão da importação continua aberta por baixo
   document.getElementById('itemOverlay').classList.add('open');
@@ -2127,40 +2167,49 @@ function abrirOverlayItem() {
 function fecharOverlayItem() { document.getElementById('itemOverlay').classList.remove('open'); }
 function cancelarItem() { if (impState && itemState.linhaIdx != null) fecharOverlayItem(); else closeModal(); }
 // ── Endereços (travados pelo mapa do almoxarifado)
-// Formato: E02-P03-G05 (estante-prateleira-gaveta) ou E02-P03 (prateleira sem gaveta)
+// Formato: E02-P03-C05 (estante-prateleira-compartimento/posição) ou E02-P03 (prateleira inteira, sem divisão)
+// Cada estante guarda a lista de posições de cada prateleira: posicoes[0] = P01 (a mais baixa)
 const pad2 = n => String(n).padStart(2, '0');
-function parseEnd(e) { const m = String(e || '').match(/^([A-Z]\d{2})-P(\d{2})(?:-G(\d{2}))?$/); return m ? { est: m[1], prat: m[2], gav: m[3] || '' } : null; }
+function posicoesDe(e) {                       // compatível com o formato antigo {prateleiras, gavetas}
+  if (Array.isArray(e.posicoes)) return e.posicoes;
+  return Array.from({ length: e.prateleiras || 0 }, () => e.gavetas || 0);
+}
+function parseEnd(e) { const m = String(e || '').match(/^([A-Z]\d{2})-P(\d{2})(?:-C(\d{2}))?$/); return m ? { est: m[1], prat: m[2], pos: m[3] || '' } : null; }
+function estanteDe(cod) { return (EST.mapa().estantes || []).find(x => x.codigo === cod); }
 function enderecoValido(e) {
   const p = parseEnd(e); if (!p) return false;
-  const est = (EST.mapa().estantes || []).find(x => x.codigo === p.est); if (!est) return false;
-  if (+p.prat < 1 || +p.prat > est.prateleiras) return false;
-  return est.gavetas > 0 ? (+p.gav >= 1 && +p.gav <= est.gavetas) : !p.gav;
+  const est = estanteDe(p.est); if (!est) return false;
+  const pos = posicoesDe(est); const n = pos[+p.prat - 1];
+  if (n === undefined) return false;
+  return n > 0 ? (+p.pos >= 1 && +p.pos <= n) : !p.pos;
 }
-function ocupanteGaveta(end, exceto) {
-  if (!parseEnd(end) || !parseEnd(end).gav) return null;      // prateleira sem gaveta pode ter vários itens
+function ocupantePosicao(end, exceto) {
+  const p = parseEnd(end); if (!p || !p.pos) return null;      // prateleira inteira pode ter vários itens
   return EST.itens().find(i => i.endereco === end && i.codigo !== exceto) || null;
 }
 function preencherEndereco(atual) {
-  const p = enderecoValido(atual) ? parseEnd(atual) : { est: '', prat: '', gav: '' };
+  const p = enderecoValido(atual) ? parseEnd(atual) : { est: '', prat: '', pos: '' };
   const ests = EST.mapa().estantes || [];
   document.getElementById('endEst').innerHTML = ests.length ? '<option value="">Estante...</option>' + ests.map(e => `<option value="${e.codigo}"${e.codigo === p.est ? ' selected' : ''}>${e.codigo}</option>`).join('')
     : '<option value="">Sem mapa cadastrado</option>';
-  preencherPrat(p.prat, p.gav);
+  preencherPrat(p.prat, p.pos);
   document.getElementById('endAviso').innerHTML = !ests.length ? '⚠️ Cadastre o mapa em <b>Cadastros e ajustes → Mapa do almoxarifado</b>.'
     : (atual && !enderecoValido(atual) ? '⚠️ Endereço antigo "' + esc(atual) + '" fora do mapa: escolha de novo.' : '');
 }
-function preencherPrat(prat, gav) {
-  const est = (EST.mapa().estantes || []).find(x => x.codigo === document.getElementById('endEst').value);
+function preencherPrat(prat, posSel) {
+  const est = estanteDe(document.getElementById('endEst').value);
   const sp = document.getElementById('endPrat'), sg = document.getElementById('endGav');
-  sp.innerHTML = !est ? '<option value="">Prateleira...</option>' : '<option value="">Prateleira...</option>' + Array.from({ length: est.prateleiras }, (_, k) => `<option value="${pad2(k + 1)}"${pad2(k + 1) === prat ? ' selected' : ''}>P${pad2(k + 1)}</option>`).join('');
-  if (!est) sg.innerHTML = '<option value="">Gaveta...</option>';
-  else if (!est.gavetas) sg.innerHTML = '<option value="">— sem gaveta —</option>';
+  const pos = est ? posicoesDe(est) : [];
+  sp.innerHTML = '<option value="">Prateleira...</option>' + pos.map((_, k) => `<option value="${pad2(k + 1)}"${pad2(k + 1) === prat ? ' selected' : ''}>P${pad2(k + 1)}</option>`).join('');
+  const n = sp.value ? pos[+sp.value - 1] : null;
+  if (!est || !sp.value) sg.innerHTML = '<option value="">Posição...</option>';
+  else if (!n) sg.innerHTML = '<option value="">— prateleira inteira —</option>';
   else {
-    const base = est.codigo + '-P' + (sp.value || '00');
-    sg.innerHTML = '<option value="">Gaveta...</option>' + Array.from({ length: est.gavetas }, (_, k) => { const g = pad2(k + 1), oc = sp.value ? ocupanteGaveta(base + '-G' + g, itemState.codigo) : null;
-      return `<option value="${g}"${g === gav ? ' selected' : ''}${oc ? ' disabled' : ''}>G${g}${oc ? ' · ocupada (' + oc.codigo + ')' : ''}</option>`; }).join('');
+    const base = est.codigo + '-P' + sp.value;
+    sg.innerHTML = '<option value="">Posição...</option>' + Array.from({ length: n }, (_, k) => { const c = pad2(k + 1), oc = ocupantePosicao(base + '-C' + c, itemState.codigo);
+      return `<option value="${c}"${c === posSel ? ' selected' : ''}${oc ? ' disabled' : ''}>C${c}${oc ? ' · ocupada (' + oc.codigo + ')' : ''}</option>`; }).join('');
   }
-  sg.disabled = !est || !est.gavetas;
+  sg.disabled = !est || !sp.value || !n;
   atualizarEndPreview();
 }
 function endMudou(qual) {
@@ -2169,44 +2218,119 @@ function endMudou(qual) {
   else atualizarEndPreview();
 }
 function enderecoEscolhido() {
-  const est = (EST.mapa().estantes || []).find(x => x.codigo === document.getElementById('endEst').value);
-  const prat = document.getElementById('endPrat').value, gav = document.getElementById('endGav').value;
+  const est = estanteDe(document.getElementById('endEst').value);
+  const prat = document.getElementById('endPrat').value, pos = document.getElementById('endGav').value;
   if (!est || !prat) return '';
-  if (est.gavetas > 0 && !gav) return '';
-  return est.codigo + '-P' + prat + (est.gavetas > 0 ? '-G' + gav : '');
+  const n = posicoesDe(est)[+prat - 1];
+  if (n > 0 && !pos) return '';
+  return est.codigo + '-P' + prat + (n > 0 ? '-C' + pos : '');
 }
 function atualizarEndPreview() { const e = enderecoEscolhido(); document.getElementById('endPreview').textContent = e ? '📍 ' + e : ''; }
 
-// ── Mapa do almoxarifado (Admin)
+// ── Mapa do almoxarifado (Admin): posições definidas prateleira por prateleira
+let mapaEditando = null;          // código da estante em edição (null = nova)
+const itensNaEstante = cod => EST.itens().filter(i => (parseEnd(i.endereco) || {}).est === cod);
 function renderMapa() {
   const el = document.getElementById('mapaLista'); if (!el) return;
   const ests = EST.mapa().estantes || [];
-  const usados = e => EST.itens().filter(i => (parseEnd(i.endereco) || {}).est === e).length;
   el.innerHTML = ests.length === 0 ? '<div class="imp-meta">Nenhuma estante cadastrada. Sem o mapa, não é possível escolher endereços.</div>' :
-    `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Estante / área</th><th class="num">Prateleiras</th><th class="num">Gavetas por prateleira</th><th class="num">Posições</th><th class="num">Itens guardados</th><th></th></tr></thead><tbody>` +
-    ests.map((e, k) => `<tr><td class="cod" style="font-size:14px">${e.codigo}</td><td class="num">${e.prateleiras}</td><td class="num">${e.gavetas || 'sem gaveta'}</td>
-      <td class="num">${e.prateleiras * (e.gavetas || 1)}</td><td class="num">${usados(e.codigo)}</td>
-      <td>${usados(e.codigo) ? '' : `<button class="btn-sm del" onclick="removerEstante(${k})">Remover</button>`}</td></tr>`).join('') + '</tbody></table></div>';
-  const prox = 'E' + pad2(ests.filter(e => e.codigo[0] === 'E').length + 1);
-  const c = document.getElementById('mapaCod'); if (c && !c.value) c.value = prox;
+    `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Estante / área</th><th>Posições por prateleira (de baixo para cima)</th><th class="num">Total de posições</th><th class="num">Itens guardados</th><th></th></tr></thead><tbody>` +
+    ests.map(e => { const pos = posicoesDe(e), usados = itensNaEstante(e.codigo).length;
+      return `<tr><td class="cod" style="font-size:14px">${e.codigo}</td>
+      <td style="font-size:13px">${pos.map((n, k) => `<span style="white-space:nowrap">P${pad2(k + 1)}: <b>${n || 'inteira'}</b></span>`).join(' · ')}</td>
+      <td class="num">${pos.reduce((a, n) => a + (n || 1), 0)}</td><td class="num">${usados}</td>
+      <td style="white-space:nowrap"><button class="btn-sm" onclick="editarEstante('${e.codigo}')">✏️ Editar</button> ${usados ? '' : `<button class="btn-sm del" onclick="removerEstante('${e.codigo}')">Remover</button>`}</td></tr>`; }).join('') + '</tbody></table></div>';
+  if (!mapaEditando) { const c = document.getElementById('mapaCod'); if (c && !c.value) c.value = 'E' + pad2(ests.filter(e => e.codigo[0] === 'E').length + 1); }
 }
-async function adicionarEstante() {
+// ── Etiquetas para a Zebra (100 × 80 mm): placa da estante ou endereços em 4 tiras de 100 × 20 mm por etiqueta
+function enderecosDaEstante(e) {
+  const out = [];
+  posicoesDe(e).forEach((n, k) => {
+    const p = e.codigo + '-P' + pad2(k + 1);
+    if (!n) out.push(p); else for (let c = 1; c <= n; c++) out.push(p + '-C' + pad2(c));
+  });
+  return out;
+}
+function imprimirEtiquetas(cod, tipo) {
+  const e = estanteDe(cod); if (!e) return;
+  const pos = posicoesDe(e);
+  let corpo = '';
+  if (tipo === 'placa') {
+    corpo = `<div class="lbl placa"><div class="pt">ESTANTE</div><div class="pc">${esc(cod)}</div><div class="pr">${pos.length} prateleira${pos.length === 1 ? '' : 's'} · P01 = a de baixo</div><div class="pf">SINAL SP · ALMOXARIFADO</div></div>`;
+  } else {
+    const ends = enderecosDaEstante(e);
+    for (let i = 0; i < ends.length; i += 4) {
+      corpo += '<div class="lbl">' + ends.slice(i, i + 4).map(t => `<div class="tira"><span class="seta">▲</span><span class="end">${esc(t)}</span></div>`).join('') + '</div>';
+    }
+  }
+  const w = window.open('', '_blank');
+  if (!w) { showToast('⚠️ O navegador bloqueou a janela. Permita pop-ups para este site.'); return; }
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Etiquetas ${esc(cod)}</title><style>
+@page{size:100mm 80mm;margin:0}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Arial,Helvetica,sans-serif;color:#000}
+.lbl{width:100mm;height:80mm;overflow:hidden;page-break-after:always;break-after:page}
+.lbl:last-child{page-break-after:auto;break-after:auto}
+.tira{height:20mm;display:flex;align-items:center;justify-content:center;gap:3mm;border-bottom:0.3mm dashed #000}
+.tira:last-child{border-bottom:0}
+.end{font-size:11.5mm;font-weight:800;letter-spacing:-0.2mm;white-space:nowrap}
+.seta{font-size:6mm}
+.placa{display:flex;flex-direction:column;align-items:center;justify-content:center;border:1.2mm solid #000;text-align:center}
+.pt{font-size:7mm;font-weight:700;letter-spacing:1.5mm}
+.pc{font-size:38mm;font-weight:900;line-height:1}
+.pr{font-size:4.2mm;margin-top:1mm}
+.pf{font-size:3.2mm;margin-top:2mm;letter-spacing:0.6mm}
+@media screen{body{background:#ddd;padding:10px}.lbl{background:#fff;margin:0 auto 10px;box-shadow:0 1px 4px rgba(0,0,0,.3)}}
+</style></head><body>${corpo}<script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script></body></html>`);
+  w.document.close();
+}
+function gerarCamposPrat(valores) {
+  const n = Math.max(0, Math.min(20, parseInt(document.getElementById('mapaPrat').value, 10) || 0));
+  const box = document.getElementById('mapaPosBox');
+  const atuais = valores || [...box.querySelectorAll('input')].map(x => x.value);
+  box.innerHTML = n === 0 ? '' : '<div class="imp-meta" style="width:100%;margin-bottom:4px">Posições em cada prateleira (0 = prateleira inteira, sem divisão):</div>' +
+    Array.from({ length: n }, (_, k) => `<div class="form-group" style="margin:0;width:78px"><label>P${pad2(k + 1)}</label><input type="number" min="0" max="40" value="${atuais[k] !== undefined && atuais[k] !== '' ? atuais[k] : 0}"></div>`).join('');
+}
+function editarEstante(cod) {
+  const e = estanteDe(cod); if (!e) return;
+  mapaEditando = cod;
+  document.getElementById('mapaCod').value = cod; document.getElementById('mapaCod').disabled = true;
+  const pos = posicoesDe(e);
+  document.getElementById('mapaPrat').value = pos.length; gerarCamposPrat(pos);
+  document.getElementById('btnMapa').textContent = '💾 Salvar ' + cod;
+  document.getElementById('btnMapaCancel').style.display = 'inline-block';
+  document.getElementById('mapaCod').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function cancelarEdicaoEstante() {
+  mapaEditando = null;
+  document.getElementById('mapaCod').disabled = false; document.getElementById('mapaCod').value = '';
+  document.getElementById('mapaPrat').value = ''; document.getElementById('mapaPosBox').innerHTML = '';
+  document.getElementById('btnMapa').textContent = '+ Adicionar estante';
+  document.getElementById('btnMapaCancel').style.display = 'none';
+  renderMapa();
+}
+async function salvarEstante() {
   const cod = document.getElementById('mapaCod').value.trim().toUpperCase();
-  const prat = parseInt(document.getElementById('mapaPrat').value, 10), gav = parseInt(document.getElementById('mapaGav').value || '0', 10);
+  const pos = [...document.querySelectorAll('#mapaPosBox input')].map(x => Math.max(0, parseInt(x.value, 10) || 0));
   if (!/^[A-Z]\d{2}$/.test(cod)) { showToast('⚠️ Código no formato letra + 2 números: E01 (estante), R01 (rack)'); return; }
-  if (!prat || prat < 1 || prat > 20) { showToast('⚠️ Informe quantas prateleiras (1 a 20)'); return; }
-  if (gav < 0 || gav > 40) { showToast('⚠️ Gavetas por prateleira: 0 a 40'); return; }
+  if (!pos.length) { showToast('⚠️ Informe quantas prateleiras a estante tem'); return; }
+  if (pos.some(n => n > 40)) { showToast('⚠️ No máximo 40 posições por prateleira'); return; }
   const mapa = JSON.parse(JSON.stringify(EST.mapa())); mapa.estantes = mapa.estantes || [];
-  if (mapa.estantes.some(e => e.codigo === cod)) { showToast('⚠️ ' + cod + ' já existe'); return; }
-  mapa.estantes.push({ codigo: cod, prateleiras: prat, gavetas: gav });
+  if (!mapaEditando && mapa.estantes.some(e => e.codigo === cod)) { showToast('⚠️ ' + cod + ' já existe'); return; }
+  // Ao editar: não deixa sumir posição ou prateleira que tenha item guardado
+  const ficaFora = itensNaEstante(cod).filter(i => { const p = parseEnd(i.endereco); const n = pos[+p.prat - 1];
+    return n === undefined || (n > 0 ? !(+p.pos >= 1 && +p.pos <= n) : !!p.pos); });
+  if (ficaFora.length) { showToast('⚠️ Não dá: ' + ficaFora.map(i => i.codigo + ' em ' + i.endereco).slice(0, 3).join(', ') + ' ficaria fora do mapa. Mude o item de lugar antes.'); return; }
+  const nova = { codigo: cod, posicoes: pos };
+  if (mapaEditando) mapa.estantes = mapa.estantes.map(e => e.codigo === cod ? nova : e); else mapa.estantes.push(nova);
   mapa.estantes.sort((a, b) => a.codigo.localeCompare(b.codigo));
   await EST.salvarMapa(mapa);
-  ['mapaCod', 'mapaPrat', 'mapaGav'].forEach(id => document.getElementById(id).value = '');
-  showToast('✅ ' + cod + ' adicionada: ' + prat * (gav || 1) + ' posições');
+  showToast('✅ ' + cod + ' salva: ' + pos.length + ' prateleiras, ' + pos.reduce((a, n) => a + (n || 1), 0) + ' posições');
+  cancelarEdicaoEstante();
 }
-function removerEstante(k) {
-  const mapa = JSON.parse(JSON.stringify(EST.mapa())); const e = mapa.estantes[k];
-  showConfirm('🗺', 'Remover ' + e.codigo + '?', 'Nenhum item está guardado nela.', async () => { mapa.estantes.splice(k, 1); await EST.salvarMapa(mapa); });
+function removerEstante(cod) {
+  const mapa = JSON.parse(JSON.stringify(EST.mapa()));
+  showConfirm('🗺', 'Remover ' + cod + '?', 'Nenhum item está guardado nela.', async () => { mapa.estantes = mapa.estantes.filter(e => e.codigo !== cod); await EST.salvarMapa(mapa); });
 }
 
 const SUBCATS_PADRAO = {
@@ -2252,11 +2376,16 @@ async function salvarItem() {
   if (!dados.subcategoria) { showToast('⚠️ Escolha a subcategoria'); return; }
   if (!dados.descricao) { showToast('⚠️ Preencha a descrição'); return; }
   if (!(EST.mapa().estantes || []).length) { showToast('⚠️ Cadastre primeiro o mapa do almoxarifado (Cadastros e ajustes)'); return; }
-  if (!dados.endereco) { showToast('⚠️ Escolha o endereço: estante, prateleira e gaveta'); return; }
-  const ocup = ocupanteGaveta(dados.endereco, itemState.codigo);
-  if (ocup) { showToast('⚠️ A gaveta ' + dados.endereco + ' já é do item ' + ocup.codigo + '. Uma gaveta guarda um item só.'); return; }
+  if (!dados.endereco) { showToast('⚠️ Escolha o endereço: estante, prateleira e posição'); return; }
+  const ocup = ocupantePosicao(dados.endereco, itemState.codigo);
+  if (ocup) { showToast('⚠️ A posição ' + dados.endereco + ' já é do item ' + ocup.codigo + '. Cada posição guarda um item só.'); return; }
   if (g('itemMin') === '') { showToast('⚠️ Informe o estoque mínimo (pode ser 0)'); document.getElementById('itemMin').focus(); return; }
   dados.minimoDefinido = true;
+  dados.complementos = (itemState.complementos || []).slice();
+  if (dados.complementos.length && itemState.codigo) {
+    const pai = EST.itens().find(i => (i.complementos || []).some(c => c.item === itemState.codigo));
+    if (pai) { showToast('⚠️ Este item já é complemento de ' + pai.codigo + '. Complemento de complemento não é permitido.'); return; }
+  }
   const dupRef = dados.refs[0] && EST.itens().find(i => i.codigo !== itemState.codigo && (i.refs || []).some(r => TS.norm(r.ref) === TS.norm(dados.refs[0].ref)));
   if (dupRef) { showToast('⚠️ Essa ref. já está no item ' + dupRef.codigo); return; }
   const dupDesc = EST.itens().find(i => i.codigo !== itemState.codigo && TS.norm(i.descricao) === TS.norm(dados.descricao));
@@ -2416,6 +2545,17 @@ function montarDemanda(s, anterior) {
     if (!porItem.has(k)) porItem.set(k, { itemId: k, descricao: it ? it.descricao : '', unidade: it ? it.unidade : l.unidade, qtd: 0, designacoes: [], origem: d.acao });
     const x = porItem.get(k); x.qtd = Math.round((x.qtd + l.qtd) * 1000) / 1000; x.designacoes.push(l.chave);
   });
+  // Complementos fixos cadastrados no item (ex.: capa do caneco da dobradiça)
+  [...porItem.values()].forEach(pai => {
+    const it = itemPorCod(pai.itemId);
+    (it && it.complementos || []).forEach(c => {
+      const ci = itemPorCod(c.item); if (!ci) return;
+      if (!porItem.has(c.item)) porItem.set(c.item, { itemId: c.item, descricao: ci.descricao, unidade: ci.unidade, qtd: 0, designacoes: [], origem: 'complemento' });
+      const x = porItem.get(c.item);
+      x.qtd = Math.round((x.qtd + pai.qtd * c.qtd) * 1000) / 1000;
+      x.complementoDe = [...(x.complementoDe || []), pai.itemId];
+    });
+  });
   const total = s.linhas.length;
   const novas = [...porItem.values()];
   // Versão nova: mantém o que já foi separado e registra o que mudou
@@ -2500,6 +2640,7 @@ function abrirDemanda(obraId) {
     ${mud.map(m => `<div class="imp-meta">• <b>${esc(m.itemId)}</b> ${esc(m.descricao)}: ${m.antes === 0 ? '<b>novo</b> · ' + fq(m.depois) : m.depois === 0 ? '<b>saiu do projeto</b> (era ' + fq(m.antes) + ')' : fq(m.antes) + ' → <b>' + fq(m.depois) + '</b>'} ${esc(m.unidade)}</div>`).join('')}</div>`;
   html += linhas.map(l => `<div class="imp-row ${l.falta > 0 ? 'exc' : 'ok'}" style="opacity:1">
       <div class="imp-top"><div class="imp-nome">${esc(l.itemId)} · ${esc(l.descricao)}</div><div class="imp-qtd">${fq(l.qtd)} ${esc(l.unidade)}</div></div>
+      ${(l.complementoDe || []).length ? '<div class="imp-meta">🔗 Complemento de ' + l.complementoDe.map(esc).join(', ') + (l.designacoes && l.designacoes.length ? ' + veio do TopSolid' : '') + '</div>' : ''}
       <div class="imp-meta">${l.ja ? 'Separado ' + fq(l.ja) + ' · ' : ''}${l.pend > 0 ? 'Falta separar ' + fq(l.pend) + ' · saldo ' + fq(l.saldo) + (l.falta > 0 ? ' · <b style="color:var(--red)">faltam ' + fq(l.falta) + ' no estoque</b>' : ' · ✅ disponível') : '✅ separado'}${l.endereco ? ' · 📍 ' + esc(l.endereco) : ''}</div></div>`).join('');
   document.getElementById('demLista').innerHTML = html;
   const cor = d.correcoes || [];
@@ -2783,7 +2924,7 @@ function renderSeparacaoDetalhe() {
   // Monta as linhas uma vez e preserva o que o funcionário já marcou/digitou
   if (!sepObraAberta.linhas) {
     sepObraAberta.linhas = pendentesDaDemanda(d).map(l => { const it = itemPorCod(l.itemId) || {};
-      return { itemId: l.itemId, descricao: it.descricao || l.descricao, unidade: it.unidade || l.unidade, endereco: it.endereco || '', pendente: l.pendente, qtd: Math.min(l.pendente, Math.max(0, it.saldo || 0)), ok: false }; })
+      return { itemId: l.itemId, descricao: it.descricao || l.descricao, complementoDe: l.complementoDe || [], unidade: it.unidade || l.unidade, endereco: it.endereco || '', pendente: l.pendente, qtd: Math.min(l.pendente, Math.max(0, it.saldo || 0)), ok: false }; })
       .sort((a, b) => (a.endereco || 'ZZZ').localeCompare(b.endereco || 'ZZZ') || a.itemId.localeCompare(b.itemId));
   }
   const L = sepObraAberta.linhas;
@@ -2795,7 +2936,7 @@ function renderSeparacaoDetalhe() {
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th class="no-print">✔</th><th>Endereço</th><th>Código</th><th>Descrição</th><th class="num">Pedido</th><th class="num">Saldo</th><th class="num">Separar agora</th></tr></thead><tbody>
     ${L.map((l, i) => { const it = itemPorCod(l.itemId) || { saldo: 0 }; const falta = l.pendente > it.saldo;
       return `<tr class="${l.ok ? 'sep-done' : ''} ${falta ? 'sep-falta' : ''}"><td class="no-print"><input type="checkbox" class="sep-chk" ${l.ok ? 'checked' : ''} onchange="marcarSep(${i},this.checked)"></td>
-        <td>${l.endereco ? '<b>📍 ' + esc(l.endereco) + '</b>' : '<span style="color:var(--muted)">sem endereço</span>'}</td><td class="cod">${esc(l.itemId)}</td><td>${esc(l.descricao)}</td>
+        <td>${l.endereco ? '<b>📍 ' + esc(l.endereco) + '</b>' : '<span style="color:var(--muted)">sem endereço</span>'}</td><td class="cod">${esc(l.itemId)}</td><td>${esc(l.descricao)}${(l.complementoDe || []).length ? '<div style="font-size:12px;color:var(--muted)">🔗 vai junto com ' + l.complementoDe.map(esc).join(', ') + '</div>' : ''}</td>
         <td class="num"><b>${fq(l.pendente)}</b> ${esc(l.unidade)}</td><td class="num" style="${falta ? 'color:var(--red);font-weight:700' : ''}">${fq(it.saldo)}${falta ? ' ⚠️' : ''}</td>
         <td class="num"><input class="sep-qtd" type="number" min="0" step="any" value="${l.qtd}" onchange="qtdSep(${i},this.value)"> ${esc(l.unidade)}</td></tr>`; }).join('')}
     </tbody></table></div>
@@ -2923,6 +3064,15 @@ function cancelarPedido(codigo) {
 function textoCompras() {
   return 'LISTA DE COMPRAS — ' + new Date().toLocaleDateString('pt-BR') + '\n' + listaCompras().map(i => { const r = (i.refs || [])[0];
     return '- ' + fq(i.sugerido) + ' ' + i.unidade + ' · ' + i.descricao + (r ? ' (' + (r.fabricante ? r.fabricante + ' ' : '') + r.ref + ')' : '') + ' [' + i.codigo + ']'; }).join('\n');
+}
+function whatsCompras() {
+  const l = listaCompras();
+  if (!l.length) { showToast('✅ Nada para comprar agora'); return; }
+  const txt = '*🛒 LISTA DE COMPRAS — ALMOXARIFADO SINAL SP*\n' + new Date().toLocaleDateString('pt-BR') + ' · ' + l.length + ' ' + (l.length === 1 ? 'item' : 'itens') + '\n\n' +
+    l.map(i => { const r = (i.refs || [])[0];
+      return '▪️ *' + fq(i.sugerido) + ' ' + i.unidade + '* — ' + i.descricao + (r ? '\n     Ref: ' + (r.fabricante ? r.fabricante + ' ' : '') + r.ref : '') + '  _[' + i.codigo + ']_'; }).join('\n') +
+    '\n\n_Enviado por ' + window.currentUserNome() + '_';
+  window.open('https://wa.me/?text=' + encodeURIComponent(txt), '_blank');
 }
 function copiarCompras() { navigator.clipboard.writeText(textoCompras()).then(() => showToast('📋 Lista copiada'), () => showToast('❌ Não consegui copiar')); }
 function exportComprasCSV() {
