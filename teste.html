@@ -859,7 +859,7 @@ window.showLoadingOverlay = showLoadingOverlay;
       <div class="sb-item" data-nav="ferramentas" data-perm="admin almoxarifado" onclick="nav('ferramentas')"><span class="sb-ico">🔧</span>Ferramentas<span class="sb-badge" id="bdgTools" style="display:none"></span></div>
       <div class="sb-sec" data-perm="admin projetista">PROJETO / ADMINISTRAÇÃO</div>
       <div class="sb-item" data-perm="admin projetista" onclick="requirePerm('importar',()=>document.getElementById('tsFile').click())"><span class="sb-ico">📥</span>Importar TopSolid</div>
-      <div class="sb-item" data-nav="admin" data-perm="admin" onclick="nav('admin')"><span class="sb-ico">⚙️</span>Cadastros e ajustes</div>
+      <div class="sb-item" data-nav="admin" data-perm="admin" onclick="nav('admin');setAdmTab(admTab)"><span class="sb-ico">⚙️</span>Cadastros e ajustes</div>
     </nav>
     <div class="sb-foot"><div class="sb-user" id="sbUser"></div><div class="sb-perfil" id="sbPerfil"></div><div style="font-size:11px;margin-top:4px" id="sbEmail"></div>
       <div class="sb-foot-btns"><button onclick="abrirMinhaSenha()">🔑 Minha senha</button><button onclick="trocarUsuario()">⇄ Trocar usuário</button></div></div>
@@ -950,21 +950,29 @@ window.showLoadingOverlay = showLoadingOverlay;
       <div class="sec-title" style="margin-bottom:0">⚙️ PAINEL ADMINISTRATIVO</div>
       <button onclick="goLock()" style="background:none;border:1px solid var(--border2);color:var(--muted);font-size:12px;font-weight:600;letter-spacing:.1em;padding:8px 18px;border-radius:10px;cursor:pointer;font-family:'DM Sans';display:flex;align-items:center;gap:8px;transition:all .2s" onmouseover="this.style.borderColor='var(--accent2)';this.style.color='var(--text)'" onmouseout="this.style.borderColor='var(--border2)';this.style.color='var(--muted)'">⬅ SAIR</button>
     </div>
-    <div class="admin-grid" id="statsGrid"></div>
-    <!-- USUÁRIOS -->
-    <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">👥 USUÁRIOS</div>
-    <div class="imp-meta" style="margin-bottom:12px">Cada pessoa entra com o próprio login. Administrador: tudo. Almoxarifado: entradas, saídas, separação e ferramentas. Projetista: consulta e importação do TopSolid (itens novos vão para a sua aprovação). Para trocar a senha de alguém, desative e crie de novo, ou peça para a pessoa usar "Minha senha".</div>
-    <div id="usuariosLista" style="margin-bottom:12px"></div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
-      <div class="form-group" style="margin:0;flex:1;min-width:150px"><label>Nome</label><input type="text" id="novoUsuNome" placeholder="Ex: João"></div>
-      <div class="form-group" style="margin:0;flex:1;min-width:200px"><label>E-mail (login)</label><input type="email" id="novoUsuEmail" placeholder="joao@sinalsp.com.br" style="text-transform:none"></div>
-      <div class="form-group" style="margin:0;width:150px"><label>Senha inicial</label><input type="text" id="novoUsuSenha" placeholder="mín. 6" style="text-transform:none"></div>
-      <div class="form-group" style="margin:0;width:160px"><label>Perfil</label><select id="novoUsuPerfil"><option value="almoxarifado">Almoxarifado</option><option value="projetista">Projetista</option><option value="admin">Administrador</option></select></div>
-      <button class="btn btn-ghost" id="btnNovoUsu" style="width:auto;margin:0" onclick="criarUsuarioUI()">+ Criar usuário</button>
+    <style>.adm-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:22px;border-bottom:1px solid var(--border);padding-bottom:12px}
+    .adm-tabs button{border:1px solid var(--border);background:var(--surface);border-radius:10px;padding:10px 16px;font:inherit;font-size:14px;font-weight:600;cursor:pointer;color:var(--text)}
+    .adm-tabs button.on{background:var(--accent);color:#fff;border-color:var(--accent)}.adm-sec{display:none}.adm-sec.on{display:block}</style>
+    <div class="adm-tabs" id="admTabs"><button data-t="itens" onclick="setAdmTab('itens')">📚 Itens</button><button data-t="mapa" onclick="setAdmTab('mapa')">🗺 Mapa</button><button data-t="usuarios" onclick="setAdmTab('usuarios')">👥 Usuários</button><button data-t="funcionarios" onclick="setAdmTab('funcionarios')">👷 Funcionários</button><button data-t="ferramentas" onclick="setAdmTab('ferramentas')">🔧 Ferramentas</button><button data-t="sistema" onclick="setAdmTab('sistema')">⚙️ Sistema</button></div>
+    <div class="adm-sec" data-sec="itens">
+    <!-- ESTOQUE (Admin) -->
+    <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:14px">📦 ESTOQUE</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px">
+      <button class="btn btn-primary" style="flex:1;min-width:200px;margin-top:0" onclick="document.getElementById('tsFile').click()">📥 IMPORTAR PROJETO TOPSOLID</button>
+      <button class="btn btn-ghost" style="flex:1;min-width:160px;margin-top:0" onclick="abrirCadastroItem()">+ CADASTRAR ITEM</button>
+      <input type="file" id="tsFile" accept=".xlsx,.xls" style="display:none" onchange="importarTopSolid(this)">
     </div>
-
+    <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:10px">CATÁLOGO <span style="font-weight:400;color:var(--muted)">· clique no item para editar</span></div>
+    <style>.cat-tabs{scroll-margin-top:110px;display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}.cat-tabs button{border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:7px 14px;font:inherit;font-size:13px;cursor:pointer;color:var(--text)}
+    .cat-tabs button.on{background:var(--accent);color:#fff;border-color:var(--accent)}.cat-tabs button .n{opacity:.65;margin-left:4px}
+    tr.sub-hd td{background:var(--bg);font-weight:700;font-size:12px;letter-spacing:.3px;color:var(--muted);padding-top:12px}
+    tr.inc td:first-child{box-shadow:inset 3px 0 #f0a500}</style>
+    <div class="cat-tabs" id="catTabs"></div>
+    <input type="text" id="catBusca" placeholder="🔍 Buscar no catálogo por código, descrição, referência ou endereço" oninput="renderAdminItens()" style="width:100%;margin-bottom:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;font:inherit;font-size:14px;background:var(--surface);color:var(--text)">
+    <div id="adminItensList" style="margin-bottom:20px"></div>
+    </div>
+    <div class="adm-sec" data-sec="mapa">
     <!-- MAPA DO ALMOXARIFADO -->
-    <div class="divider"></div>
     <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">🗺 MAPA DO ALMOXARIFADO</div>
     <div class="imp-meta" style="margin-bottom:12px">Cada estante (E01, E02…) ou área (R01 = suporte de perfis) com as posições de cada prateleira. Endereço: <b>E02-P03-C05</b> = Estante 02, Prateleira 03, Compartimento/posição 05. Prateleiras contadas de baixo para cima (P01 = rente ao chão) e posições da esquerda para a direita. Os endereços do cadastro só podem ser escolhidos daqui. Dá para editar depois: aumentar sempre; diminuir só se a posição estiver vazia.</div>
     <div id="mapaLista" style="margin-bottom:12px"></div>
@@ -977,38 +985,56 @@ window.showLoadingOverlay = showLoadingOverlay;
       <button class="btn btn-ghost" id="btnMapa" style="width:auto;margin:0" onclick="salvarEstante()">+ Adicionar estante</button>
       <button class="btn btn-ghost" id="btnMapaCancel" style="width:auto;margin:0;display:none" onclick="cancelarEdicaoEstante()">Cancelar edição</button>
     </div>
-
-    <div class="divider"></div>
-
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
-      <div style="font-size:15px;font-weight:600;color:var(--text)">Ferramentas</div>
-      <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="openAddTool()">+ Nova</button>
     </div>
-    <div class="tool-list-admin" id="adminToolList"></div>
-    <div class="divider"></div>
-
-    <!-- Categorias -->
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
-      <div style="font-size:15px;font-weight:600;color:var(--text)">CATEGORIAS</div>
-      <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="openAddCat()">+ NOVA</button>
+    <div class="adm-sec" data-sec="usuarios">
+    <!-- USUÁRIOS -->
+    <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">👥 USUÁRIOS</div>
+    <div class="imp-meta" style="margin-bottom:12px">Cada pessoa entra com o próprio login. Administrador: tudo. Almoxarifado: entradas, saídas, separação e ferramentas. Projetista: consulta e importação do TopSolid (itens novos vão para a sua aprovação). Para trocar a senha de alguém, desative e crie de novo, ou peça para a pessoa usar "Minha senha".</div>
+    <div id="usuariosLista" style="margin-bottom:12px"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
+      <div class="form-group" style="margin:0;flex:1;min-width:150px"><label>Nome</label><input type="text" id="novoUsuNome" placeholder="Ex: João"></div>
+      <div class="form-group" style="margin:0;flex:1;min-width:200px"><label>E-mail (login)</label><input type="email" id="novoUsuEmail" placeholder="joao@sinalsp.com.br" style="text-transform:none"></div>
+      <div class="form-group" style="margin:0;width:150px"><label>Senha inicial</label><input type="text" id="novoUsuSenha" placeholder="mín. 6" style="text-transform:none"></div>
+      <div class="form-group" style="margin:0;width:160px"><label>Perfil</label><select id="novoUsuPerfil"><option value="almoxarifado">Almoxarifado</option><option value="projetista">Projetista</option><option value="admin">Administrador</option></select></div>
+      <button class="btn btn-ghost" id="btnNovoUsu" style="width:auto;margin:0" onclick="criarUsuarioUI()">+ Criar usuário</button>
     </div>
-    <div id="adminCatList" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px"></div>
-    <div class="divider"></div>
-
+    </div>
+    <div class="adm-sec" data-sec="funcionarios">
     <!-- Funcionários -->
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
       <div style="font-size:15px;font-weight:600;color:var(--text)">FUNCIONÁRIOS</div>
       <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="openAddEmp()">+ Novo</button>
     </div>
     <div class="emp-list" id="adminEmpList"></div>
+    </div>
+    <div class="adm-sec" data-sec="ferramentas">
+    <div class="admin-grid" id="statsGrid"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+      <div style="font-size:15px;font-weight:600;color:var(--text)">Ferramentas</div>
+      <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="openAddTool()">+ Nova</button>
+    </div>
+    <div class="tool-list-admin" id="adminToolList"></div>
     <div class="divider"></div>
-
-    <!-- Sessão do aparelho -->
-    <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">APARELHO</div>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:14px;line-height:1.5">VOCÊ ESTÁ CONECTADO COMO <span id="sessionEmail" style="text-transform:none"></span></div>
-    <button class="btn btn-ghost" style="margin-bottom:8px" onclick="confirmLogout()">⇄ SAIR / TROCAR USUÁRIO</button>
+    <!-- Categorias -->
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+      <div style="font-size:15px;font-weight:600;color:var(--text)">CATEGORIAS DE FERRAMENTAS</div>
+      <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="openAddCat()">+ NOVA</button>
+    </div>
+    <div id="adminCatList" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px"></div>
     <div class="divider"></div>
-
+    <!-- Histórico -->
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+      <div style="font-size:15px;font-weight:600;color:var(--text)">HISTÓRICO DE FERRAMENTAS</div>
+      <div style="display:flex;gap:8px">
+        <div class="chip active" data-hf="all" onclick="setHFilter(this)">TODOS</div>
+        <div class="chip" data-hf="retirada" onclick="setHFilter(this)">RETIRADAS</div>
+        <div class="chip" data-hf="devolucao" onclick="setHFilter(this)">DEVOLUÇÕES</div>
+      </div>
+    </div>
+    <div class="history-list" id="historyList" style="margin-bottom:12px"></div>
+    <button class="btn btn-ghost" style="margin-bottom:24px" onclick="exportCSV()">📥 EXPORTAR HISTÓRICO DE FERRAMENTAS (CSV)</button>
+    </div>
+    <div class="adm-sec" data-sec="sistema">
     <!-- Backup -->
     <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">BACKUP</div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:14px;line-height:1.5">BAIXE UMA CÓPIA DE TODOS OS DADOS (FERRAMENTAS, INSUMOS, FUNCIONÁRIOS, CATEGORIAS E HISTÓRICOS) OU RESTAURE A PARTIR DE UM ARQUIVO.</div>
@@ -1018,33 +1044,6 @@ window.showLoadingOverlay = showLoadingOverlay;
       <input type="file" id="backupFile" accept=".json,application/json" style="display:none" onchange="importBackupFile(this)">
     </div>
     <div class="divider"></div>
-
-    <!-- Histórico -->
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
-      <div style="font-size:15px;font-weight:600;color:var(--text)">HISTÓRICO DE MOVIMENTAÇÕES</div>
-      <div style="display:flex;gap:8px">
-        <div class="chip active" data-hf="all" onclick="setHFilter(this)">TODOS</div>
-        <div class="chip" data-hf="retirada" onclick="setHFilter(this)">RETIRADAS</div>
-        <div class="chip" data-hf="devolucao" onclick="setHFilter(this)">DEVOLUÇÕES</div>
-      </div>
-    </div>
-    <div class="history-list" id="historyList" style="margin-bottom:12px"></div>
-    <button class="btn btn-ghost" style="margin-bottom:24px" onclick="exportCSV()">📥 EXPORTAR HISTÓRICO DE FERRAMENTAS (CSV)</button>
-    <div class="divider"></div>
-
-
-    <!-- ESTOQUE (Admin) -->
-    <div class="divider"></div>
-    <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:14px">📦 ESTOQUE</div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px">
-      <button class="btn btn-primary" style="flex:1;min-width:200px;margin-top:0" onclick="document.getElementById('tsFile').click()">📥 IMPORTAR PROJETO TOPSOLID</button>
-      <button class="btn btn-ghost" style="flex:1;min-width:160px;margin-top:0" onclick="abrirCadastroItem()">+ CADASTRAR ITEM</button>
-      <input type="file" id="tsFile" accept=".xlsx,.xls" style="display:none" onchange="importarTopSolid(this)">
-    </div>
-    <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:10px">CATÁLOGO</div>
-    <div class="history-list" id="adminItensList" style="margin-bottom:20px"></div>
-    <div class="divider"></div>
-
     <!-- Alertas -->
     <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">⚠️ ALERTAS DE DANO</div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:16px;line-height:1.6">
@@ -1061,6 +1060,13 @@ window.showLoadingOverlay = showLoadingOverlay;
     <button class="btn btn-ghost" style="border-color:#25D366;color:#25D366" onclick="testAlertWhatsapp()">📱 ENVIAR MENSAGEM DE TESTE</button>
     <button id="btnInstallApp" class="btn btn-ghost" style="display:none;border-color:var(--accent2);color:var(--text);margin-top:10px" onclick="installApp()">📲 INSTALAR APP NO DISPOSITIVO</button>
     <button class="btn btn-ghost" style="margin-top:10px;border-color:#7aaddd;color:#7aaddd" onclick="requestNotificationPermission().then(ok => showToast(ok ? '🔔 Notificações ativadas!' : '❌ Permissão negada'))">🔔 ATIVAR NOTIFICAÇÕES</button>
+    <div class="divider"></div>
+    <!-- Sessão do aparelho -->
+    <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">APARELHO</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:14px;line-height:1.5">VOCÊ ESTÁ CONECTADO COMO <span id="sessionEmail" style="text-transform:none"></span></div>
+    <button class="btn btn-ghost" style="margin-bottom:8px" onclick="confirmLogout()">⇄ SAIR / TROCAR USUÁRIO</button>
+    </div>
+
   </div>
 
 
@@ -2725,6 +2731,7 @@ function encerrarObra(obraId, situacao) {
       });
   });
 }
+const btnCancelarObra = id => pode('obraStatus') ? `<button class="btn-sm del" title="Cancelar obra" onclick="event.stopPropagation();encerrarObra('${esc(id)}','cancelada')">🚫 Cancelar</button>` : '';
 function reabrirObra(obraId) {
   requireAdmin(async () => {
     const d = EST.demandas().find(x => x.id === obraId); if (!d) return;
@@ -2748,18 +2755,45 @@ function renderAdminObras() {
   const obras = [...EST.obras()].map(o => ({ o, d: EST.demandas().find(x => x.id === o.id) })).filter(x => x.d)
     .sort((a, b) => ordem(a.d) - ordem(b.d) || (b.o.atualizadaEm || '').localeCompare(a.o.atualizadaEm || ''));
   el.innerHTML = obras.length === 0 ? '<div class="card" style="text-align:center;color:var(--muted);padding:40px">Nenhuma obra importada.</div>' :
-    `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Obra</th><th>Versão</th><th>Importada</th><th class="num">Itens</th><th class="num">A separar</th><th>Situação</th><th class="num">% certo no TopSolid</th></tr></thead><tbody>` +
+    `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Obra</th><th>Versão</th><th>Importada</th><th class="num">Itens</th><th class="num">A separar</th><th>Situação</th><th class="num">% certo no TopSolid</th><th></th></tr></thead><tbody>` +
     obras.map(({ o, d }) => `<tr class="click" onclick="abrirDemanda('${esc(o.id)}')"><td><b>${esc(o.nome)}</b></td><td>V${d.versao}</td><td>${fmtData(d.importadoEm)}</td>
-      <td class="num">${d.linhas.length}</td><td class="num">${pendentesDaDemanda(d).length || '—'}</td><td>${statusDemandaTag(d)}</td><td class="num">${d.pctCorretas}%</td></tr>`).join('') + '</tbody></table></div>';
+      <td class="num">${d.linhas.length}</td><td class="num">${pendentesDaDemanda(d).length || '—'}</td><td>${statusDemandaTag(d)}</td><td class="num">${d.pctCorretas}%</td><td style="text-align:right">${d.status !== 'encerrada' ? btnCancelarObra(o.id) : ''}</td></tr>`).join('') + '</tbody></table></div>';
 }
+const CAT_NOME = { FER: 'Ferragens', PUX: 'Puxadores e perfis', FIT: 'Fitas de borda', ILU: 'Iluminação', CHA: 'Chapas', CON: 'Consumíveis' };
+let catAdm = 'TODAS';
+function setCatAdm(c) { catAdm = c; renderAdminItens(); }
+let admTab = 'itens';
+function setAdmTab(t) { admTab = t;
+  document.querySelectorAll('#admTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+  document.querySelectorAll('.adm-sec').forEach(x => x.classList.toggle('on', x.dataset.sec === t)); }
 function renderAdminItens() {
   const el = document.getElementById('adminItensList'); if (!el) return;
-  const itens = [...EST.itens()].sort((a, b) => a.codigo.localeCompare(b.codigo));
-  el.innerHTML = itens.length === 0 ? '<div class="empty"><div class="e-icon">📦</div><p>CATÁLOGO VAZIO</p></div>' : itens.map(i => `
-    <div class="insumo-row-admin"><div style="flex:1"><div style="font-size:14px;font-weight:500"><span class="est-cod">${esc(i.codigo)}</span> ${esc(i.descricao)}</div>
-      <div style="font-size:11px;color:var(--muted)">${esc(i.subcategoria)} · ${i.endereco ? '📍 ' + esc(i.endereco) : 'SEM ENDEREÇO'}${(i.refs || []).length ? ' · REF ' + esc(i.refs.map(r => r.ref).join(', ')) : ''}${i.maximo ? ' · MÍN ' + fq(i.minimo || 0) + ' / MÁX ' + fq(i.maximo) : (i.minimo ? ' · MÍN ' + fq(i.minimo) : '')}</div></div>
-      <div class="insumo-row-saldo">${fq(i.saldo)} <span style="font-size:11px;color:var(--muted)">${esc(i.unidade)}</span></div>
-      <div class="tool-row-actions"><button class="btn-sm" onclick="editarItem('${esc(i.codigo)}')">✏️</button></div></div>`).join('');
+  const todos = EST.itens().filter(i => i.ativo !== false);
+  const incSet = new Set(cadastrosIncompletos().map(i => i.codigo));
+  const cnt = c => c === 'TODAS' ? todos.length : c === 'INC' ? incSet.size : todos.filter(i => i.categoria === c).length;
+  const tabs = ['TODAS', ...Object.keys(CAT_NOME), 'INC'];
+  document.getElementById('catTabs').innerHTML = tabs.filter(c => c === 'TODAS' || c === catAdm || cnt(c) > 0).map(c =>
+    `<button class="${c === catAdm ? 'on' : ''}" onclick="setCatAdm('${c}')">${c === 'TODAS' ? 'Todas' : c === 'INC' ? '⚠️ Incompletos' : c + ' · ' + CAT_NOME[c]}<span class="n">${cnt(c)}</span></button>`).join('');
+  const q = (document.getElementById('catBusca').value || '').trim().toUpperCase();
+  let lista = todos.filter(i => catAdm === 'TODAS' || (catAdm === 'INC' ? incSet.has(i.codigo) : i.categoria === catAdm));
+  if (q) lista = lista.filter(i => [i.codigo, i.descricao, i.subcategoria, i.endereco, ...(i.reservas || []), ...(i.refs || []).map(r => r.ref)].join(' ').toUpperCase().includes(q));
+  lista.sort((a, b) => (a.categoria || '').localeCompare(b.categoria || '') || (a.subcategoria || '').localeCompare(b.subcategoria || '') || (a.descricao || '').localeCompare(b.descricao || '', 'pt-BR', { numeric: true }));
+  if (!lista.length) { el.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);padding:30px">' + (todos.length ? 'Nenhum item neste filtro.' : 'Catálogo vazio. Os itens entram pela importação do TopSolid ou por + Cadastrar item.') + '</div>'; return; }
+  let grupo = '', rows = '';
+  lista.forEach(i => {
+    const g = (catAdm === 'TODAS' || catAdm === 'INC' ? (i.categoria || '?') + ' · ' : '') + (i.subcategoria || 'SEM SUBCATEGORIA');
+    if (g !== grupo) { grupo = g; rows += `<tr class="sub-hd"><td colspan="7">${esc(g)}</td></tr>`; }
+    const inc = incSet.has(i.codigo);
+    const falta = inc ? [!enderecoValido(i.endereco) ? 'endereço' : '', !i.minimoDefinido ? 'mínimo' : '', !subcatValida(i) ? 'subcategoria' : ''].filter(Boolean).join(', ') : '';
+    rows += `<tr class="click${inc ? ' inc' : ''}" onclick="editarItem('${esc(i.codigo)}')"><td class="cod">${esc(i.codigo)}</td>
+      <td><b>${esc(i.descricao)}</b>${inc ? `<div style="font-size:12px;color:#b07800">⚠️ falta: ${falta}</div>` : ''}</td>
+      <td>${i.endereco ? (enderecoValido(i.endereco) ? '📍 ' : '⚠️ ') + esc(i.endereco) : '<span style="color:var(--muted)">—</span>'}${(i.reservas || []).length ? `<div style="font-size:12px;color:var(--muted)">📦 ${esc(i.reservas.join(', '))}</div>` : ''}</td>
+      <td style="font-size:12px;color:var(--muted)">${esc((i.refs || []).map(r => (r.fabricante ? r.fabricante + ' ' : '') + r.ref).join(', ') || '—')}</td>
+      <td class="num">${i.minimoDefinido ? fq(i.minimo || 0) + ' / ' + (i.maximo ? fq(i.maximo) : '—') : '—'}</td>
+      <td class="num"><b>${fq(i.saldo)}</b> ${esc(i.unidade)}</td>
+      <td style="text-align:right"><button class="btn-sm" onclick="event.stopPropagation();editarItem('${esc(i.codigo)}')">✏️ Editar</button></td></tr>`;
+  });
+  el.innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Código</th><th>Descrição</th><th>Endereço</th><th>Ref. fabricante</th><th class="num">Mín / Máx</th><th class="num">Saldo</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 function renderMovs() {
   const el = document.getElementById('movsList'); if (!el) return;
@@ -2794,7 +2828,7 @@ function nav(p) {
   document.querySelectorAll('.sb-item[data-nav]').forEach(x => x.classList.toggle('active', x.dataset.nav === p));
   document.getElementById('pgTitle').textContent = TITULOS[p] || '';
   if (p !== 'separacao') sepObraAberta = null;
-  if (p === 'admin') { const se = document.getElementById('sessionEmail'); if (se && window.currentUserEmail) se.textContent = window.currentUserEmail(); renderAdmin(); renderHistory(); renderAdminItens(); renderMapa(); renderUsuarios(); }
+  if (p === 'admin') { const se = document.getElementById('sessionEmail'); if (se && window.currentUserEmail) se.textContent = window.currentUserEmail(); renderAdmin(); renderHistory(); renderAdminItens(); renderMapa(); renderUsuarios(); setAdmTab(admTab); }
   if (p === 'ferramentas') renderTools();
   renderEstoque();
   window.scrollTo(0, 0);
@@ -2944,7 +2978,7 @@ function renderPainel() {
   document.getElementById('pnSep').closest('.card').style.display = pode('separar') ? 'block' : 'none';
   document.getElementById('pnSep').innerHTML = seps.length === 0 ? '<div style="color:var(--muted);font-size:14px">Nenhuma separação pendente.</div>' :
     seps.map(d => { const o = EST.obras().find(x => x.id === d.id) || { nome: d.id }; const p = pendentesDaDemanda(d);
-      return `<div class="hist-item" style="cursor:pointer;margin-bottom:8px" onclick="nav('separacao');abrirSeparacao('${esc(d.id)}')"><div class="hist-dot retirada" style="background:var(--amber)"></div><div class="hist-body"><div class="hist-title">${esc(o.nome)}</div><div class="hist-meta">${p.length} itens a separar · ${d.status === 'parcial' ? 'separação parcial' : 'aguardando'}</div></div></div>`; }).join('');
+      return `<div class="hist-item" style="cursor:pointer;margin-bottom:8px" onclick="nav('separacao');abrirSeparacao('${esc(d.id)}')"><div class="hist-dot retirada" style="background:var(--amber)"></div><div class="hist-body"><div class="hist-title">${esc(o.nome)}</div><div class="hist-meta">${p.length} itens a separar · ${d.status === 'parcial' ? 'separação parcial' : 'aguardando'}</div></div><div style="margin-left:auto;align-self:center">${btnCancelarObra(d.id)}</div></div>`; }).join('');
   const inc = cadastrosIncompletos();
   document.getElementById('pnIncWrap').style.display = inc.length ? 'block' : 'none';
   document.getElementById('pnInc').innerHTML = inc.map(i => `<div class="hist-item" style="cursor:pointer;margin-bottom:8px" onclick="requireAdmin(()=>editarItem('${esc(i.codigo)}'))"><div class="hist-dot" style="background:var(--amber)"></div><div class="hist-body"><div class="hist-title"><span style="font-family:'DM Mono';color:var(--accent2)">${esc(i.codigo)}</span> ${esc(i.descricao)}</div><div class="hist-meta">Falta: ${[!i.endereco ? 'endereço' : (!enderecoValido(i.endereco) ? 'endereço do mapa (hoje: ' + esc(i.endereco) + ')' : ''), !i.minimoDefinido ? 'estoque mínimo' : '', !subcatValida(i) ? 'subcategoria da lista' + (i.subcategoria ? ' (hoje: ' + esc(i.subcategoria) + ')' : '') : ''].filter(Boolean).join(', ')}</div></div></div>`).join('');
@@ -2962,12 +2996,12 @@ function renderSeparacao() {
   const pend = EST.demandas().filter(d => pendentesDaDemanda(d).length)
     .sort((a, b) => (a.importadoEm || '').localeCompare(b.importadoEm || ''));
   lista.innerHTML = pend.length === 0 ? '<div class="card" style="text-align:center;color:var(--muted);padding:40px">✅ Nenhuma obra aguardando separação.</div>' :
-    `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Obra</th><th>Versão</th><th>Importada</th><th class="num">Itens a separar</th><th>Faltas no estoque</th><th>Situação</th></tr></thead><tbody>` +
+    `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Obra</th><th>Versão</th><th>Importada</th><th class="num">Itens a separar</th><th>Faltas no estoque</th><th>Situação</th>${pode('obraStatus') ? '<th></th>' : ''}</tr></thead><tbody>` +
     pend.map(d => { const o = EST.obras().find(x => x.id === d.id) || { nome: d.id }; const p = pendentesDaDemanda(d);
       const faltas = p.filter(l => { const it = itemPorCod(l.itemId); return l.pendente > (it ? it.saldo : 0); }).length;
       return `<tr class="click" onclick="abrirSeparacao('${esc(d.id)}')"><td><b>${esc(o.nome)}</b></td><td>V${d.versao}</td><td>${fmtData(d.importadoEm)}</td><td class="num">${p.length}</td>
         <td>${faltas ? '<span class="tag zero">' + faltas + ' com falta</span>' : '<span class="tag ok">Tudo disponível</span>'}</td>
-        <td>${d.status === 'parcial' ? '<span class="tag low">Parcial</span>' : '<span class="tag info">Aguardando</span>'}</td></tr>`; }).join('') + '</tbody></table></div>';
+        <td>${d.status === 'parcial' ? '<span class="tag low">Parcial</span>' : '<span class="tag info">Aguardando</span>'}</td>${pode('obraStatus') ? '<td style="text-align:right">' + btnCancelarObra(d.id) + '</td>' : ''}</tr>`; }).join('') + '</tbody></table></div>';
 }
 function abrirSeparacao(obraId) { sepObraAberta = { id: obraId, linhas: null }; renderSeparacao(); }
 function fecharSeparacao() { sepObraAberta = null; renderSeparacao(); }
