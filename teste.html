@@ -842,7 +842,8 @@ window.showLoadingOverlay = showLoadingOverlay;
       <div class="sb-sub">ALMOXARIFADO</div>
     </div>
     <nav class="sb-nav">
-      <div class="sb-item" data-nav="painel" onclick="nav('painel')"><span class="sb-ico">📊</span>Painel</div>
+      <div class="sb-item" data-nav="inicio" data-perm="almoxarifado" onclick="nav('inicio')"><span class="sb-ico">🏠</span>Início</div>
+      <div class="sb-item" data-nav="painel" data-perm="admin projetista" onclick="nav('painel')"><span class="sb-ico">📊</span>Painel</div>
       <div class="sb-item" data-nav="insumos" onclick="nav('insumos');setEFilterKey('all')"><span class="sb-ico">📦</span>Estoque<span class="sb-caret" id="sbCaret" onclick="event.stopPropagation();toggleCats()">▸</span></div>
       <div class="sb-subitems" id="sbCats">
         <div class="sb-subitem" data-ef="FER" onclick="nav('insumos');setEFilterKey('FER')"><b>FER</b>Ferragens</div>
@@ -854,8 +855,8 @@ window.showLoadingOverlay = showLoadingOverlay;
       </div>
       <div class="sb-item" data-nav="separacao" data-perm="admin almoxarifado" onclick="nav('separacao')"><span class="sb-ico">🧺</span>Separação<span class="sb-badge" id="bdgSep" style="display:none"></span></div>
       <div class="sb-item" data-nav="compras" data-perm="admin" onclick="nav('compras')"><span class="sb-ico">🛒</span>Compras<span class="sb-badge red" id="bdgCompras" style="display:none"></span></div>
-      <div class="sb-item" data-nav="obras" onclick="nav('obras')"><span class="sb-ico">🏗</span>Obras<span class="sb-badge" id="bdgImp" style="display:none"></span></div>
-      <div class="sb-item" data-nav="movs" onclick="nav('movs')"><span class="sb-ico">🔁</span>Movimentações</div>
+      <div class="sb-item" data-nav="obras" data-perm="admin projetista" onclick="nav('obras')"><span class="sb-ico">🏗</span>Obras<span class="sb-badge" id="bdgImp" style="display:none"></span></div>
+      <div class="sb-item" data-nav="movs" data-perm="admin projetista" onclick="nav('movs')"><span class="sb-ico">🔁</span>Movimentações</div>
       <div class="sb-item" data-nav="ferramentas" data-perm="admin almoxarifado" onclick="nav('ferramentas')"><span class="sb-ico">🔧</span>Ferramentas<span class="sb-badge" id="bdgTools" style="display:none"></span></div>
       <div class="sb-sec" data-perm="admin projetista">PROJETO / ADMINISTRAÇÃO</div>
       <div class="sb-item" data-perm="admin projetista" onclick="requirePerm('importar',()=>document.getElementById('tsFile').click())"><span class="sb-ico">📥</span>Importar TopSolid</div>
@@ -872,6 +873,46 @@ window.showLoadingOverlay = showLoadingOverlay;
     </div>
 
   <!-- PAINEL -->
+  <div class="page" id="page-inicio">
+    <style>
+      .ini-busca{width:100%;font:inherit;font-size:22px;padding:18px 22px;border:2px solid var(--border);border-radius:14px;background:var(--surface);color:var(--text)}
+      .ini-busca:focus{outline:none;border-color:var(--accent2)}
+      .ini-modo{display:none;align-items:center;gap:12px;font-size:21px;font-weight:800;margin-bottom:12px;padding:14px 18px;border-radius:14px}
+      .ini-modo button{margin-left:auto;font:inherit;font-size:16px;font-weight:600;padding:8px 16px;border-radius:10px;border:1px solid var(--border);background:var(--surface);cursor:pointer}
+      .ini-it{display:flex;align-items:center;gap:18px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px 22px;margin-top:10px}
+      .ini-it.ac{cursor:pointer}.ini-it.ac:hover{border-color:var(--accent2)}
+      .ini-it .d{flex:1;font-size:20px;font-weight:700;line-height:1.25}.ini-it .d small{display:block;font-size:15px;font-weight:500;color:var(--muted);margin-top:3px}
+      .ini-it .e{font-size:26px;font-weight:800;white-space:nowrap}.ini-it .q{font-size:19px;white-space:nowrap;min-width:110px;text-align:right}
+      .ini-bts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:24px 0 16px}
+      .ini-bt{border:0;border-radius:18px;padding:30px 14px;font:inherit;font-size:23px;font-weight:800;cursor:pointer;color:#fff;display:flex;flex-direction:column;align-items:center;gap:10px;position:relative;line-height:1.15;text-align:center}
+      .ini-bt:hover{filter:brightness(1.08)}.ini-bt .ic{font-size:46px;line-height:1}
+      .ini-bt .bd{position:absolute;top:12px;right:14px;background:#fff;color:#b36b00;border-radius:999px;padding:2px 14px;font-size:20px}
+      .ini-ft{width:100%;flex-direction:row;justify-content:center;padding:22px;font-size:22px;background:var(--accent)}
+      .ini-tt{font-size:22px;font-weight:800;margin:30px 0 4px}
+      .ini-sep{display:flex;align-items:center;gap:16px;background:var(--surface);border:1px solid var(--border);border-left:6px solid #c47a00;border-radius:14px;padding:18px 22px;margin-top:10px;cursor:pointer}
+      .ini-sep .n{flex:1;font-size:21px;font-weight:800}.ini-sep .n small{display:block;font-size:16px;font-weight:500;color:var(--muted);margin-top:4px}
+      .ini-sep .go{font-size:19px;font-weight:800;color:#fff;background:#c47a00;border-radius:12px;padding:12px 20px;white-space:nowrap}
+      @media(max-width:800px){.ini-bts{grid-template-columns:1fr}}
+      .modo-almox #page-separacao .tbl td{font-size:17px;padding-top:15px;padding-bottom:15px}
+      .modo-almox #page-separacao .tbl td b{font-size:19px}
+      .modo-almox #page-separacao .tbl input[type=number]{font-size:18px}
+      .modo-almox #page-insumos .tbl th:nth-child(3),.modo-almox #page-insumos .tbl td:nth-child(3),
+      .modo-almox #page-insumos .tbl th:nth-child(n+6),.modo-almox #page-insumos .tbl td:nth-child(n+6){display:none}
+      .modo-almox #page-insumos .tbl td{font-size:17px;padding-top:14px;padding-bottom:14px}
+    </style>
+    <div class="ini-modo" id="iniModo"></div>
+    <input class="ini-busca" id="iniBusca" placeholder="🔍 Onde está? Digite o nome do item…" oninput="renderInicio()" autocomplete="off">
+    <div id="iniRes"></div>
+    <div class="ini-bts">
+      <button class="ini-bt" style="background:#c47a00" onclick="nav('separacao')"><span class="ic">🧺</span>SEPARAR OBRA<span class="bd" id="iniBdSep" style="display:none"></span></button>
+      <button class="ini-bt" style="background:var(--green)" onclick="iniSetModo('entrada')"><span class="ic">📥</span>RECEBER MATERIAL</button>
+      <button class="ini-bt" style="background:var(--red)" onclick="iniSetModo('saida')"><span class="ic">📤</span>SAÍDA AVULSA</button>
+    </div>
+    <button class="ini-bt ini-ft" onclick="nav('ferramentas')"><span class="ic" style="font-size:34px">🔧</span>FERRAMENTAS: EMPRESTAR / DEVOLVER<span id="iniTools" style="font-weight:600;opacity:.85"></span></button>
+    <div class="ini-tt">PARA SEPARAR</div>
+    <div id="iniSep"></div>
+  </div>
+
   <div class="page" id="page-painel">
     <div class="kpis" id="kpis"></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px">
@@ -935,7 +976,7 @@ window.showLoadingOverlay = showLoadingOverlay;
   <div class="page" id="page-insumos">
     <div class="toolbar">
       <input type="text" id="searchEstoque" placeholder="🔍 Buscar por código, descrição, subcategoria ou endereço" oninput="renderEstoqueGrid()" style="flex:1;min-width:260px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 14px;font-family:'DM Sans';font-size:14px;outline:none">
-      <label style="display:flex;align-items:center;gap:6px;font-size:14px;color:var(--text2);cursor:pointer"><input type="checkbox" id="soBaixo" onchange="renderEstoqueGrid()"> Só abaixo do mínimo</label>
+      <label data-perm="admin projetista" style="display:flex;align-items:center;gap:6px;font-size:14px;color:var(--text2);cursor:pointer"><input type="checkbox" id="soBaixo" onchange="renderEstoqueGrid()"> Só abaixo do mínimo</label>
       <button class="btn btn-ghost" data-perm="admin" onclick="requireAdmin(()=>abrirCadastroItem())">+ Cadastrar item</button>
     </div>
     <div class="tbl-wrap"><table class="tbl">
@@ -1358,7 +1399,7 @@ function getCats() {
 
 // ── INIT (chamado após Firebase pronto) ───────────────────────────
 function initApp() {
-  document.getElementById('app').classList.add('on'); aplicarPermissoes(); nav('painel');
+  document.getElementById('app').classList.add('on'); aplicarPermissoes(); nav(paginaInicial());
   updateClock();
   setInterval(updateClock, 1000);
   // Inicializa categorias se vazio
@@ -2815,7 +2856,7 @@ function exportMovsCSV() {
 }
 
 // ══ LAYOUT COMPUTADOR: navegação, painel, separação, compras ══════
-const TITULOS = { painel:'Painel', insumos:'Estoque', separacao:'Separação', compras:'Compras', obras:'Obras', movs:'Movimentações', ferramentas:'Ferramentas', admin:'Cadastros e ajustes' };
+const TITULOS = { inicio:'Início', painel:'Painel', insumos:'Estoque', separacao:'Separação', compras:'Compras', obras:'Obras', movs:'Movimentações', ferramentas:'Ferramentas', admin:'Cadastros e ajustes' };
 let paginaAtual = 'painel';
 let sepObraAberta = null;
 
@@ -2855,7 +2896,8 @@ function aplicarPermissoes() {
   const set = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
   set('sbUser', u.nome || ''); set('sbPerfil', (PERFIS[u.perfil] || '').toUpperCase()); set('sbEmail', u.email || '');
   const pagina = { compras: 'compras', admin: 'admin', separacao: 'separar', ferramentas: 'ferramentas' }[paginaAtual];
-  if (pagina && !pode(pagina)) nav('painel');
+  document.body.classList.toggle('modo-almox', perfil === 'almoxarifado');
+  if (pagina && !pode(pagina)) nav(paginaInicial());
   renderEstoque();
 }
 function trocarUsuario() { showConfirm('⇄', 'Trocar de usuário?', 'Você sai do sistema e o próximo funcionário entra com o login dele.', () => window.doLogout()); }
@@ -2927,7 +2969,7 @@ function situacao(i, reservado) {
 
 // ── Render geral
 function renderEstoque() {
-  renderEstoqueGrid(); renderPainel(); renderSeparacao(); renderCompras(); renderAdminObras(); renderMovs(); atualizarBadges();
+  renderEstoqueGrid(); renderPainel(); renderInicio(); renderSeparacao(); renderCompras(); renderAdminObras(); renderMovs(); atualizarBadges();
   if (paginaAtual === 'admin') renderAdminItens();
   if (impState && document.getElementById('importOverlay').classList.contains('open')) renderImportacao();
   renderImportacoesPendentes();
@@ -2962,6 +3004,39 @@ function renderEstoqueGrid() {
 }
 
 // ── Painel
+// ── Início do almoxarife: poucas opções, letras grandes
+let iniTipo = null;
+const paginaInicial = () => (window.USER && window.USER.perfil === 'almoxarifado') ? 'inicio' : 'painel';
+function iniSetModo(t) {
+  iniTipo = t;
+  const m = document.getElementById('iniModo');
+  if (!t) m.style.display = 'none';
+  else { m.style.display = 'flex'; m.style.background = t === 'entrada' ? 'var(--green-soft)' : 'var(--red-soft)'; m.style.color = t === 'entrada' ? 'var(--green)' : 'var(--red)';
+    m.innerHTML = (t === 'entrada' ? '📥 RECEBER: digite o item que chegou e clique nele' : '📤 SAÍDA AVULSA: digite o item que vai sair e clique nele') + '<button onclick="iniSetModo(null)">Cancelar</button>'; }
+  const b = document.getElementById('iniBusca'); b.value = ''; b.placeholder = t ? '🔍 Digite o nome do item…' : '🔍 Onde está? Digite o nome do item…'; b.focus();
+  renderInicio();
+}
+function iniEscolher(cod) { estPendingTipo = iniTipo; iniSetModo(null); abrirMov(cod); }
+function renderInicio() {
+  const res = document.getElementById('iniRes'); if (!res) return;
+  const q = (document.getElementById('iniBusca').value || '').trim().toUpperCase();
+  if (q.length < 2) res.innerHTML = iniTipo ? '<div class="ini-it" style="color:var(--muted);font-size:18px">Digite pelo menos 2 letras do nome do item.</div>' : '';
+  else {
+    const palavras = q.split(/\s+/);
+    const achados = EST.itens().filter(i => i.ativo !== false && palavras.every(p => [i.codigo, i.descricao, i.subcategoria, ...(i.refs || []).map(r => r.ref)].join(' ').toUpperCase().includes(p))).slice(0, 8);
+    res.innerHTML = !achados.length ? '<div class="ini-it" style="font-size:19px">Nenhum item encontrado. Confira o nome ou chame o responsável.</div>' : achados.map(i =>
+      `<div class="ini-it${iniTipo ? ' ac' : ''}"${iniTipo ? ` onclick="iniEscolher('${esc(i.codigo)}')"` : ''}><div class="d">${esc(i.descricao)}${(i.reservas || []).length ? `<small>📦 reserva: ${esc(i.reservas.join(', '))}</small>` : ''}</div>
+        <div class="e">${i.endereco ? '📍 ' + esc(i.endereco) : '<span style="font-size:18px;color:var(--muted)">sem endereço</span>'}</div>
+        <div class="q"><b>${fq(i.saldo)}</b> ${esc(i.unidade)}</div>${iniTipo ? `<div class="go" style="font-size:18px;font-weight:800;color:#fff;background:${iniTipo === 'entrada' ? 'var(--green)' : 'var(--red)'};border-radius:12px;padding:12px 18px">${iniTipo === 'entrada' ? 'RECEBER' : 'DAR SAÍDA'} ›</div>` : ''}</div>`).join('');
+  }
+  const seps = EST.demandas().filter(d => pendentesDaDemanda(d).length).sort((a, b) => (a.importadoEm || '').localeCompare(b.importadoEm || ''));
+  const bd = document.getElementById('iniBdSep'); bd.style.display = seps.length ? 'block' : 'none'; bd.textContent = seps.length;
+  const fora = (DB.tools() || []).filter(t => t.status === 'out').length;
+  document.getElementById('iniTools').textContent = fora ? ' · ' + fora + ' fora' : '';
+  document.getElementById('iniSep').innerHTML = !seps.length ? '<div class="ini-it" style="font-size:19px;color:var(--muted)">✅ Nada para separar agora.</div>' : seps.map(d => {
+    const o = EST.obras().find(x => x.id === d.id) || { nome: d.id }; const n = pendentesDaDemanda(d).length;
+    return `<div class="ini-sep" onclick="nav('separacao');abrirSeparacao('${esc(d.id)}')"><div class="n">${esc(o.nome)}<small>${n} ${n === 1 ? 'item' : 'itens'} para separar${d.status === 'parcial' ? ' · já começou' : ''}</small></div><div class="go">SEPARAR ›</div></div>`; }).join('');
+}
 function renderPainel() {
   const el = document.getElementById('kpis'); if (!el) return;
   const itens = EST.itens().filter(i => i.ativo !== false);
