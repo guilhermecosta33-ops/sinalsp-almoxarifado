@@ -196,7 +196,7 @@ window.EST = {
         codigo, categoria: cat, subcategoria: dados.subcategoria || '',
         descricao: dados.descricao, unidade: dados.unidade,
         maximo: Number(dados.maximo) || 0, refs: dados.refs || [],
-        endereco: dados.endereco || '', minimo: Number(dados.minimo) || 0, complementos: dados.complementos || [],
+        endereco: dados.endereco || '', minimo: Number(dados.minimo) || 0, complementos: dados.complementos || [], reservas: dados.reservas || [],
         saldo: contagem, ativo: true, minimoDefinido: true, criadoEm: agora, criadoPor: responsavel || quem(), conta: emailAtual()
       });
       tx.set(doc(movsCol), {
@@ -210,7 +210,7 @@ window.EST = {
 
   // Altera dados do item (nunca o saldo, o código ou a categoria)
   editarItem: async (codigo, campos) => {
-    const permitido = ['subcategoria','descricao','unidade','maximo','refs','endereco','minimo','minimoDefinido','complementos'];
+    const permitido = ['subcategoria','descricao','unidade','maximo','refs','endereco','minimo','minimoDefinido','complementos','reservas'];
     const upd = {};
     permitido.forEach(k => { if (k in campos) upd[k] = campos[k]; });
     await updateDoc(doc(db, 'alm_itens', codigo), upd);
@@ -1230,6 +1230,12 @@ window.showLoadingOverlay = showLoadingOverlay;
       <div class="form-group" style="flex:1"><label>Estoque mínimo * (pode ser 0)</label><input type="number" id="itemMin" min="0" step="any" placeholder="Obrigatório"></div>
     </div>
     <div class="form-group" style="border:1px dashed var(--border);border-radius:10px;padding:10px 12px">
+      <label>📦 Reserva <span style="font-weight:400;color:var(--muted)">(opcional: caixas fechadas do mesmo item em outras posições)</span></label>
+      <div id="resLista" style="margin:6px 0"></div>
+      <div style="display:flex;gap:6px;align-items:center"><select id="resEst" onchange="resMudou('est')" style="flex:1"></select><select id="resPrat" onchange="resMudou('prat')" style="flex:1"></select><select id="resPos" style="flex:1"></select>
+        <button type="button" class="btn-sm" onclick="addReserva()">+ Incluir</button></div>
+    </div>
+    <div class="form-group" style="border:1px dashed var(--border);border-radius:10px;padding:10px 12px">
       <label>🔗 Sempre levar junto <span style="font-weight:400;color:var(--muted)">(itens que o TopSolid não exporta, ex.: capa do caneco)</span></label>
       <div id="complLista" style="margin:6px 0"></div>
       <div style="display:flex;gap:6px;align-items:center"><select id="complItem" style="flex:3"></select>
@@ -2041,7 +2047,7 @@ function abrirMov(codigo) {
   movState = { codigo, tipo: estPendingTipo || null, emp: '' };
   estPendingTipo = null;
   document.getElementById('movItemNome').textContent = it.codigo + ' · ' + it.descricao;
-  document.getElementById('movItemInfo').textContent = 'SALDO: ' + fq(it.saldo) + ' ' + it.unidade + (it.endereco ? ' · 📍 ' + it.endereco : '');
+  document.getElementById('movItemInfo').textContent = 'SALDO: ' + fq(it.saldo) + ' ' + it.unidade + (it.endereco ? ' · 📍 ' + it.endereco : '') + ((it.reservas || []).length ? ' · 📦 ' + txtReserva(it.reservas) : '');
   document.getElementById('movQtd').value = '';
   document.getElementById('movObs').value = '';
   const dest = document.getElementById('movDestino');
@@ -2111,6 +2117,7 @@ function abrirCadastroItem(pre) {
   document.getElementById('btnItemOk').textContent = 'Cadastrar e gerar código';
   preencherSubcats(pre.subcategoria);
   prepararComplementos([]);
+  prepararReservas([]);
   abrirOverlayItem();
 }
 function editarItem(codigo) {
@@ -2130,8 +2137,49 @@ function editarItem(codigo) {
   document.getElementById('btnItemOk').textContent = 'Salvar alterações';
   preencherSubcats(it.subcategoria);
   prepararComplementos(it.complementos);
+  prepararReservas(it.reservas);
   abrirOverlayItem();
 }
+// ── Reserva: posições extras do mesmo item (caixas fechadas). Ficam travadas para este item.
+function prepararReservas(lista) {
+  itemState.reservas = (lista || []).slice();
+  const ests = EST.mapa().estantes || [];
+  document.getElementById('resEst').innerHTML = '<option value="">Estante...</option>' + ests.map(e => `<option value="${e.codigo}">${e.codigo}</option>`).join('');
+  resMudou('est'); renderReservas();
+}
+function resMudou(q) {
+  const est = estanteDe(document.getElementById('resEst').value);
+  const sp = document.getElementById('resPrat'), sg = document.getElementById('resPos');
+  if (q === 'est') sp.innerHTML = '<option value="">Prateleira...</option>' + (est ? posicoesDe(est).map((_, k) => `<option value="${pad2(k + 1)}">P${pad2(k + 1)}</option>`).join('') : '');
+  const n = est && sp.value ? posicoesDe(est)[+sp.value - 1] : null;
+  if (!est || !sp.value) sg.innerHTML = '<option value="">Posição...</option>';
+  else if (!n) sg.innerHTML = '<option value="">— prateleira inteira —</option>';
+  else {
+    const base = est.codigo + '-P' + sp.value, principal = enderecoEscolhido();
+    sg.innerHTML = '<option value="">Posição...</option>' + Array.from({ length: n }, (_, k) => { const c = pad2(k + 1), e = base + '-C' + c;
+      const oc = ocupantePosicao(e, itemState.codigo), meu = e === principal || (itemState.reservas || []).includes(e);
+      return `<option value="${c}"${oc || meu ? ' disabled' : ''}>C${c}${oc ? ' · ocupada (' + oc.codigo + ')' : meu ? ' · já é deste item' : ''}</option>`; }).join('');
+  }
+  sg.disabled = !est || !sp.value || !n;
+}
+function addReserva() {
+  const est = estanteDe(document.getElementById('resEst').value), prat = document.getElementById('resPrat').value, pos = document.getElementById('resPos').value;
+  if (!est || !prat) { showToast('⚠️ Escolha a estante e a prateleira da reserva'); return; }
+  const n = posicoesDe(est)[+prat - 1];
+  if (n > 0 && !pos) { showToast('⚠️ Escolha a posição da reserva'); return; }
+  const e = est.codigo + '-P' + prat + (n > 0 ? '-C' + pos : '');
+  if (e === enderecoEscolhido()) { showToast('⚠️ Essa já é a posição de uso do item'); return; }
+  if (!itemState.reservas.includes(e)) { itemState.reservas.push(e); itemState.reservas.sort(); }
+  resMudou('prat'); renderReservas();
+}
+function remReserva(k) { itemState.reservas.splice(k, 1); resMudou('prat'); renderReservas(); }
+function renderReservas() {
+  const L = itemState.reservas || [];
+  document.getElementById('resLista').innerHTML = !L.length ? '<div class="imp-meta">Nenhuma. O item fica só na posição de uso.</div>' :
+    L.map((e, k) => `<div class="imp-meta" style="display:flex;align-items:center;gap:8px;margin:3px 0">📦 <b>${esc(e)}</b>${enderecoValido(e) ? '' : ' <span style="color:var(--red)">fora do mapa</span>'}
+      <button type="button" class="btn-sm del" style="margin-left:auto" onclick="remReserva(${k})">Remover</button></div>`).join('');
+}
+const txtReserva = r => (r && r.length) ? 'reserva: ' + r.join(', ') : '';
 // ── Complementos: itens fixos que sempre acompanham outro (ex.: capa do caneco da dobradiça)
 function prepararComplementos(lista) {
   itemState.complementos = (lista || []).map(c => ({ item: c.item, qtd: c.qtd }));
@@ -2185,7 +2233,7 @@ function enderecoValido(e) {
 }
 function ocupantePosicao(end, exceto) {
   const p = parseEnd(end); if (!p || !p.pos) return null;      // prateleira inteira pode ter vários itens
-  return EST.itens().find(i => i.endereco === end && i.codigo !== exceto) || null;
+  return EST.itens().find(i => i.codigo !== exceto && (i.endereco === end || (i.reservas || []).includes(end))) || null;
 }
 function preencherEndereco(atual) {
   const p = enderecoValido(atual) ? parseEnd(atual) : { est: '', prat: '', pos: '' };
@@ -2229,7 +2277,8 @@ function atualizarEndPreview() { const e = enderecoEscolhido(); document.getElem
 
 // ── Mapa do almoxarifado (Admin): posições definidas prateleira por prateleira
 let mapaEditando = null;          // código da estante em edição (null = nova)
-const itensNaEstante = cod => EST.itens().filter(i => (parseEnd(i.endereco) || {}).est === cod);
+const enderecosDoItem = i => [i.endereco, ...(i.reservas || [])].filter(Boolean);
+const itensNaEstante = cod => EST.itens().filter(i => enderecosDoItem(i).some(e => (parseEnd(e) || {}).est === cod));
 function renderMapa() {
   const el = document.getElementById('mapaLista'); if (!el) return;
   const ests = EST.mapa().estantes || [];
@@ -2318,9 +2367,10 @@ async function salvarEstante() {
   const mapa = JSON.parse(JSON.stringify(EST.mapa())); mapa.estantes = mapa.estantes || [];
   if (!mapaEditando && mapa.estantes.some(e => e.codigo === cod)) { showToast('⚠️ ' + cod + ' já existe'); return; }
   // Ao editar: não deixa sumir posição ou prateleira que tenha item guardado
-  const ficaFora = itensNaEstante(cod).filter(i => { const p = parseEnd(i.endereco); const n = pos[+p.prat - 1];
-    return n === undefined || (n > 0 ? !(+p.pos >= 1 && +p.pos <= n) : !!p.pos); });
-  if (ficaFora.length) { showToast('⚠️ Não dá: ' + ficaFora.map(i => i.codigo + ' em ' + i.endereco).slice(0, 3).join(', ') + ' ficaria fora do mapa. Mude o item de lugar antes.'); return; }
+  const ficaFora = [];
+  EST.itens().forEach(i => enderecosDoItem(i).forEach(e => { const p = parseEnd(e); if (!p || p.est !== cod) return; const n = pos[+p.prat - 1];
+    if (n === undefined || (n > 0 ? !(+p.pos >= 1 && +p.pos <= n) : !!p.pos)) ficaFora.push(i.codigo + ' em ' + e); }));
+  if (ficaFora.length) { showToast('⚠️ Não dá: ' + ficaFora.slice(0, 3).join(', ') + ' ficaria fora do mapa. Mude o item de lugar antes.'); return; }
   const nova = { codigo: cod, posicoes: pos };
   if (mapaEditando) mapa.estantes = mapa.estantes.map(e => e.codigo === cod ? nova : e); else mapa.estantes.push(nova);
   mapa.estantes.sort((a, b) => a.codigo.localeCompare(b.codigo));
@@ -2382,6 +2432,12 @@ async function salvarItem() {
   if (g('itemMin') === '') { showToast('⚠️ Informe o estoque mínimo (pode ser 0)'); document.getElementById('itemMin').focus(); return; }
   dados.minimoDefinido = true;
   dados.complementos = (itemState.complementos || []).slice();
+  dados.reservas = (itemState.reservas || []).slice();
+  if (dados.reservas.includes(dados.endereco)) { showToast('⚠️ A posição de uso ' + dados.endereco + ' também está na reserva. Remova da reserva.'); return; }
+  for (const e of dados.reservas) {
+    if (!enderecoValido(e)) { showToast('⚠️ Reserva ' + e + ' está fora do mapa. Remova ou escolha de novo.'); return; }
+    const oc = ocupantePosicao(e, itemState.codigo); if (oc) { showToast('⚠️ A reserva ' + e + ' já é do item ' + oc.codigo); return; }
+  }
   if (dados.complementos.length && itemState.codigo) {
     const pai = EST.itens().find(i => (i.complementos || []).some(c => c.item === itemState.codigo));
     if (pai) { showToast('⚠️ Este item já é complemento de ' + pai.codigo + '. Complemento de complemento não é permitido.'); return; }
@@ -2623,7 +2679,7 @@ function abrirDemanda(obraId) {
     const it = itemPorCod(l.itemId); const saldo = it ? it.saldo : 0; const ja = sep[l.itemId] || 0;
     const pend = d.status === 'encerrada' ? 0 : Math.max(0, l.qtd - ja); const falta = Math.max(0, pend - saldo);
     if (falta > 0) faltam++;
-    return { ...l, saldo, ja, pend, falta, endereco: it ? it.endereco : '' };
+    return { ...l, saldo, ja, pend, falta, endereco: it ? it.endereco : '', reservas: it ? (it.reservas || []) : [] };
   }).sort((a, b) => (b.falta > 0) - (a.falta > 0) || (b.pend > 0) - (a.pend > 0) || a.itemId.localeCompare(b.itemId));
   document.getElementById('demTitulo').innerHTML = '🏗 ' + esc(o.nome) + ' &nbsp;' + statusDemandaTag(d);
   document.getElementById('demInfo').innerHTML = 'Versão ' + d.versao + (d.versaoAnterior ? ' (substituiu a V' + d.versaoAnterior + ')' : '') + ' · importada ' + fmtData(d.importadoEm) + ' · ' + esc(d.arquivo || '') +
@@ -2641,7 +2697,7 @@ function abrirDemanda(obraId) {
   html += linhas.map(l => `<div class="imp-row ${l.falta > 0 ? 'exc' : 'ok'}" style="opacity:1">
       <div class="imp-top"><div class="imp-nome">${esc(l.itemId)} · ${esc(l.descricao)}</div><div class="imp-qtd">${fq(l.qtd)} ${esc(l.unidade)}</div></div>
       ${(l.complementoDe || []).length ? '<div class="imp-meta">🔗 Complemento de ' + l.complementoDe.map(esc).join(', ') + (l.designacoes && l.designacoes.length ? ' + veio do TopSolid' : '') + '</div>' : ''}
-      <div class="imp-meta">${l.ja ? 'Separado ' + fq(l.ja) + ' · ' : ''}${l.pend > 0 ? 'Falta separar ' + fq(l.pend) + ' · saldo ' + fq(l.saldo) + (l.falta > 0 ? ' · <b style="color:var(--red)">faltam ' + fq(l.falta) + ' no estoque</b>' : ' · ✅ disponível') : '✅ separado'}${l.endereco ? ' · 📍 ' + esc(l.endereco) : ''}</div></div>`).join('');
+      <div class="imp-meta">${l.ja ? 'Separado ' + fq(l.ja) + ' · ' : ''}${l.pend > 0 ? 'Falta separar ' + fq(l.pend) + ' · saldo ' + fq(l.saldo) + (l.falta > 0 ? ' · <b style="color:var(--red)">faltam ' + fq(l.falta) + ' no estoque</b>' : ' · ✅ disponível') : '✅ separado'}${l.endereco ? ' · 📍 ' + esc(l.endereco) : ''}${l.reservas.length ? ' · 📦 ' + esc(txtReserva(l.reservas)) : ''}</div></div>`).join('');
   document.getElementById('demLista').innerHTML = html;
   const cor = d.correcoes || [];
   const acoes = !pode('obraStatus') ? '<div class="imp-meta">Só o administrador conclui ou cancela obras.</div>' : d.status === 'encerrada'
@@ -2866,7 +2922,7 @@ function renderEstoqueGrid() {
     ? `<tr><td colspan="9" style="text-align:center;padding:40px;color:var(--muted)">${EST.itens().length ? 'Nenhum item encontrado' : 'Catálogo vazio — os itens entram pela importação do TopSolid ou pelo cadastro manual'}</td></tr>`
     : itens.map(i => { const res = r[i.codigo] || 0; return `<tr class="click" onclick="abrirMov('${esc(i.codigo)}')">
         <td class="cod">${esc(i.codigo)}</td><td><b>${esc(i.descricao)}</b></td><td>${esc(i.subcategoria || '')}</td>
-        <td>${i.endereco ? '📍 ' + esc(i.endereco) : '<span style="color:var(--muted)">—</span>'}</td>
+        <td>${i.endereco ? '📍 ' + esc(i.endereco) : '<span style="color:var(--muted)">—</span>'}${(i.reservas || []).length ? `<div style="font-size:12px;color:var(--muted)">📦 ${esc(txtReserva(i.reservas))}</div>` : ''}</td>
         <td class="num"><b>${fq(i.saldo)}</b> ${esc(i.unidade)}</td><td class="num">${res ? fq(res) : '—'}</td>
         <td class="num">${fq(i.saldo - res)}</td><td class="num">${fq(i.minimo || 0)} / ${i.maximo ? fq(i.maximo) : '—'}</td><td>${situacao(i, res)}</td></tr>`; }).join('');
 }
@@ -2924,7 +2980,7 @@ function renderSeparacaoDetalhe() {
   // Monta as linhas uma vez e preserva o que o funcionário já marcou/digitou
   if (!sepObraAberta.linhas) {
     sepObraAberta.linhas = pendentesDaDemanda(d).map(l => { const it = itemPorCod(l.itemId) || {};
-      return { itemId: l.itemId, descricao: it.descricao || l.descricao, complementoDe: l.complementoDe || [], unidade: it.unidade || l.unidade, endereco: it.endereco || '', pendente: l.pendente, qtd: Math.min(l.pendente, Math.max(0, it.saldo || 0)), ok: false }; })
+      return { itemId: l.itemId, descricao: it.descricao || l.descricao, complementoDe: l.complementoDe || [], reservas: it.reservas || [], unidade: it.unidade || l.unidade, endereco: it.endereco || '', pendente: l.pendente, qtd: Math.min(l.pendente, Math.max(0, it.saldo || 0)), ok: false }; })
       .sort((a, b) => (a.endereco || 'ZZZ').localeCompare(b.endereco || 'ZZZ') || a.itemId.localeCompare(b.itemId));
   }
   const L = sepObraAberta.linhas;
@@ -2936,7 +2992,7 @@ function renderSeparacaoDetalhe() {
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th class="no-print">✔</th><th>Endereço</th><th>Código</th><th>Descrição</th><th class="num">Pedido</th><th class="num">Saldo</th><th class="num">Separar agora</th></tr></thead><tbody>
     ${L.map((l, i) => { const it = itemPorCod(l.itemId) || { saldo: 0 }; const falta = l.pendente > it.saldo;
       return `<tr class="${l.ok ? 'sep-done' : ''} ${falta ? 'sep-falta' : ''}"><td class="no-print"><input type="checkbox" class="sep-chk" ${l.ok ? 'checked' : ''} onchange="marcarSep(${i},this.checked)"></td>
-        <td>${l.endereco ? '<b>📍 ' + esc(l.endereco) + '</b>' : '<span style="color:var(--muted)">sem endereço</span>'}</td><td class="cod">${esc(l.itemId)}</td><td>${esc(l.descricao)}${(l.complementoDe || []).length ? '<div style="font-size:12px;color:var(--muted)">🔗 vai junto com ' + l.complementoDe.map(esc).join(', ') + '</div>' : ''}</td>
+        <td>${l.endereco ? '<b>📍 ' + esc(l.endereco) + '</b>' : '<span style="color:var(--muted)">sem endereço</span>'}${(l.reservas || []).length ? `<div style="font-size:12px;color:var(--muted)">📦 ${esc(txtReserva(l.reservas))}</div>` : ''}</td><td class="cod">${esc(l.itemId)}</td><td>${esc(l.descricao)}${(l.complementoDe || []).length ? '<div style="font-size:12px;color:var(--muted)">🔗 vai junto com ' + l.complementoDe.map(esc).join(', ') + '</div>' : ''}</td>
         <td class="num"><b>${fq(l.pendente)}</b> ${esc(l.unidade)}</td><td class="num" style="${falta ? 'color:var(--red);font-weight:700' : ''}">${fq(it.saldo)}${falta ? ' ⚠️' : ''}</td>
         <td class="num"><input class="sep-qtd" type="number" min="0" step="any" value="${l.qtd}" onchange="qtdSep(${i},this.value)"> ${esc(l.unidade)}</td></tr>`; }).join('')}
     </tbody></table></div>
