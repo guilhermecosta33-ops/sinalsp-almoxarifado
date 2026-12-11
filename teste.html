@@ -1016,6 +1016,24 @@ window.showLoadingOverlay = showLoadingOverlay;
     <!-- MAPA DO ALMOXARIFADO -->
     <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">🗺 MAPA DO ALMOXARIFADO</div>
     <div class="imp-meta" style="margin-bottom:12px">Cada estante (E01, E02…) ou área (R01 = suporte de perfis) com as posições de cada prateleira. Endereço: <b>E02-P03-C05</b> = Estante 02, Prateleira 03, Compartimento/posição 05. Prateleiras contadas de baixo para cima (P01 = rente ao chão) e posições da esquerda para a direita. Os endereços do cadastro só podem ser escolhidos daqui. Dá para editar depois: aumentar sempre; diminuir só se a posição estiver vazia.</div>
+    <style>
+      .mv-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}.mv-tabs button{border:1px solid var(--border);background:var(--surface);border-radius:10px;padding:9px 16px;font:inherit;font-size:15px;font-weight:700;cursor:pointer;color:var(--text)}
+      .mv-tabs button.on{background:var(--accent);color:#fff;border-color:var(--accent)}.mv-tabs button small{font-weight:500;opacity:.7;margin-left:6px}
+      .mv-est{border-left:8px solid #555;border-right:8px solid #555;padding:0 8px;background:var(--surface);border-radius:4px}
+      .mv-sh{border-bottom:6px solid #666;padding:8px 0 6px}.mv-sh .pl{font-size:13px;font-weight:800;margin-bottom:6px;color:var(--text)}
+      .mv-row{display:flex;gap:6px}.mv-c{flex:1;min-width:0;min-height:82px;border:1.5px solid #333;border-radius:8px;padding:8px;cursor:pointer;display:flex;flex-direction:column;gap:4px;background:#fff;color:#111}
+      .mv-c:hover{outline:3px solid var(--accent2)}.mv-c .cd{font-family:'DM Mono',monospace;font-size:11px;font-weight:700;color:#555}
+      .mv-c .it{font-size:13px;font-weight:700;line-height:1.2}.mv-c .tg{font-size:11px;font-weight:700;color:#666;margin-top:auto}
+      .mv-c.res{background:#e4e4e4}.mv-c.vz{border-style:dashed;color:#999;background:transparent}.mv-c.vz .it{color:#aaa;font-weight:600}
+      .mv-chao{text-align:center;font-weight:800;font-size:13px;margin:6px 0 4px}
+      .mv-leg{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-bottom:18px}.mv-leg i{display:inline-block;width:18px;height:12px;border:1.5px solid #333;border-radius:3px;vertical-align:middle;margin-right:5px}
+      .mv-res{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--border)}.mv-res .d{flex:1;font-size:14px}.mv-res .d small{display:block;color:var(--muted);font-size:12px}
+    </style>
+    <div class="imp-meta" style="margin-bottom:10px">👉 Clique em um compartimento para <b>ligar um item</b> (uso ou reserva) ou desligar.</div>
+    <div class="mv-tabs" id="mvTabs"></div>
+    <div id="mapaVisual"></div>
+    <div class="divider"></div>
+    <div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:10px">⚙️ Configurar estantes</div>
     <div id="mapaLista" style="margin-bottom:12px"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
       <div class="form-group" style="margin:0"><label>Código</label><input type="text" id="mapaCod" placeholder="E01" style="width:90px"></div>
@@ -1230,6 +1248,20 @@ window.showLoadingOverlay = showLoadingOverlay;
 
 <!-- MODAL: CONFIRMAÇÃO -->
 <!-- MODAL: MOVIMENTAÇÃO DE ESTOQUE -->
+<div class="overlay" id="mvOverlay">
+  <div class="modal" style="max-width:640px">
+    <div class="modal-handle"></div>
+    <div class="modal-title" id="mvTitulo"></div>
+    <div id="mvAtual" style="margin-bottom:14px"></div>
+    <div id="mvLigarBox">
+      <input type="text" id="mvBusca" placeholder="🔍 Buscar item para ligar aqui (nome, código ou referência)" oninput="mvRenderBusca()" autocomplete="off" style="width:100%;padding:12px 14px;border:1px solid var(--border);border-radius:10px;font:inherit;font-size:15px;background:var(--surface);color:var(--text)">
+      <div class="imp-meta" id="mvDica" style="margin:8px 0 4px"></div>
+      <div id="mvLista" style="max-height:340px;overflow:auto"></div>
+    </div>
+    <button class="btn btn-ghost" style="margin-top:14px" onclick="closeModal()">Fechar</button>
+  </div>
+</div>
+
 <div class="overlay" id="movOverlay">
   <div class="modal">
     <div class="modal-handle"></div>
@@ -1271,7 +1303,7 @@ window.showLoadingOverlay = showLoadingOverlay;
       <div class="form-group" style="flex:1"><label>Ref. do fabricante</label><input type="text" id="itemRef" placeholder="EX: MZ-580310-00"></div>
     </div>
     <div style="display:flex;gap:10px">
-      <div class="form-group" style="flex:2"><label>Endereço * <span id="endPreview" style="font-family:'DM Mono';color:var(--accent2);margin-left:6px"></span></label>
+      <div class="form-group" style="flex:2"><label>Endereço <span style="font-weight:400;color:var(--muted)">(ou ligue depois no Mapa)</span> <span id="endPreview" style="font-family:'DM Mono';color:var(--accent2);margin-left:6px"></span></label>
         <div style="display:flex;gap:6px"><select id="endEst" onchange="endMudou('est')" style="flex:1"></select><select id="endPrat" onchange="endMudou('prat')" style="flex:1"></select><select id="endGav" onchange="endMudou('gav')" style="flex:1"></select></div>
         <div class="imp-meta" id="endAviso"></div></div>
       <div class="form-group" style="flex:1"><label>Estoque mínimo * (pode ser 0)</label><input type="number" id="itemMin" min="0" step="any" placeholder="Obrigatório"></div>
@@ -2326,7 +2358,88 @@ function atualizarEndPreview() { const e = enderecoEscolhido(); document.getElem
 let mapaEditando = null;          // código da estante em edição (null = nova)
 const enderecosDoItem = i => [i.endereco, ...(i.reservas || [])].filter(Boolean);
 const itensNaEstante = cod => EST.itens().filter(i => enderecosDoItem(i).some(e => (parseEnd(e) || {}).est === cod));
+// ── Mapa visual: ligar itens aos compartimentos clicando
+let mvEst = null, mvEnd = null;
+function mvOcupacao() {
+  const occ = {};
+  EST.itens().filter(i => i.ativo !== false).forEach(i => {
+    if (i.endereco) (occ[i.endereco] = occ[i.endereco] || []).push({ i, t: 'uso' });
+    (i.reservas || []).forEach(r => (occ[r] = occ[r] || []).push({ i, t: 'res' }));
+  });
+  return occ;
+}
+function setMvEst(c) { mvEst = c; renderMapaVisual(); }
+function renderMapaVisual() {
+  const el = document.getElementById('mapaVisual'); if (!el) return;
+  const ests = EST.mapa().estantes || [];
+  if (!ests.length) { document.getElementById('mvTabs').innerHTML = ''; el.innerHTML = '<div class="imp-meta">Cadastre as estantes em "Configurar estantes" para ver o mapa.</div>'; return; }
+  if (!mvEst || !estanteDe(mvEst)) mvEst = ests[0].codigo;
+  const occ = mvOcupacao();
+  const ends = e => posicoesDe(e).flatMap((n, k) => { const p = e.codigo + '-P' + pad2(k + 1); return n ? Array.from({ length: n }, (_, c) => p + '-C' + pad2(c + 1)) : [p]; });
+  document.getElementById('mvTabs').innerHTML = ests.map(e => { const t = ends(e), u = t.filter(x => occ[x]).length;
+    return `<button class="${e.codigo === mvEst ? 'on' : ''}" onclick="setMvEst('${e.codigo}')">${e.codigo}<small>${u}/${t.length}</small></button>`; }).join('');
+  const e = estanteDe(mvEst), pos = posicoesDe(e);
+  let h = '';
+  for (let k = pos.length - 1; k >= 0; k--) {
+    const p = e.codigo + '-P' + pad2(k + 1), n = pos[k];
+    const cods = n ? Array.from({ length: n }, (_, c) => p + '-C' + pad2(c + 1)) : [p];
+    h += `<div class="mv-sh"><div class="pl">P${pad2(k + 1)}${k === 0 ? ' — a de baixo' : ''}${n ? '' : ' · prateleira inteira'}</div><div class="mv-row">` + cods.map(c => {
+      const o = occ[c] || [], uso = o.find(x => x.t === 'uso'), cls = !o.length ? 'vz' : (uso ? '' : 'res');
+      return `<div class="mv-c ${cls}" onclick="mvAbrir('${c}')"><div class="cd">${c}</div><div class="it">${!o.length ? 'VAZIO' : o.map(x => esc(x.i.descricao)).join('<br>')}</div><div class="tg">${!o.length ? '' : uso ? '' : 'RESERVA'}</div></div>`; }).join('') + '</div></div>';
+  }
+  el.innerHTML = `<div class="mv-est">${h}</div><div class="mv-chao">▲ CHÃO</div>
+    <div class="mv-leg"><span><i style="background:#fff"></i>Uso (pega daqui)</span><span><i style="background:#e4e4e4"></i>Reserva (caixas fechadas)</span><span><i style="border-style:dashed"></i>Vazio</span></div>`;
+}
+function mvAbrir(end) {
+  requireAdmin(() => {
+    mvEnd = end;
+    const p = parseEnd(end), inteira = !p.pos;
+    const o = mvOcupacao()[end] || [];
+    document.getElementById('mvTitulo').textContent = '📍 ' + end + (inteira ? ' · prateleira inteira' : '');
+    document.getElementById('mvAtual').innerHTML = !o.length ? '<div class="imp-meta">Compartimento <b>vazio</b>.</div>' : o.map(x => `<div class="mv-res"><div class="d"><b>${esc(x.i.codigo)}</b> · ${esc(x.i.descricao)}<small>${x.t === 'uso' ? '📍 Posição de USO deste item' : '📦 RESERVA deste item (uso em ' + esc(x.i.endereco || '—') + ')'}</small></div>
+      <button class="btn-sm del" onclick="mvDesligar('${esc(x.i.codigo)}','${x.t}')">Desligar</button></div>`).join('');
+    const bloqueado = o.length && !inteira;
+    document.getElementById('mvLigarBox').style.display = bloqueado ? 'none' : 'block';
+    if (bloqueado) document.getElementById('mvAtual').innerHTML += '<div class="imp-meta" style="margin-top:8px">Para colocar outro item aqui, desligue o atual primeiro.</div>';
+    document.getElementById('mvBusca').value = '';
+    mvRenderBusca();
+    document.getElementById('mvOverlay').classList.add('open');
+    if (!bloqueado) setTimeout(() => document.getElementById('mvBusca').focus(), 50);
+  });
+}
+function mvRenderBusca() {
+  const q = (document.getElementById('mvBusca').value || '').trim().toUpperCase();
+  const todos = EST.itens().filter(i => i.ativo !== false && i.endereco !== mvEnd && !(i.reservas || []).includes(mvEnd));
+  let lista;
+  if (q) { const pal = q.split(/\s+/); lista = todos.filter(i => pal.every(w => [i.codigo, i.descricao, i.subcategoria, ...(i.refs || []).map(r => r.ref)].join(' ').toUpperCase().includes(w))); }
+  else lista = todos.filter(i => !enderecoValido(i.endereco));
+  lista = lista.sort((a, b) => (a.descricao || '').localeCompare(b.descricao || '', 'pt-BR', { numeric: true })).slice(0, 30);
+  document.getElementById('mvDica').textContent = q ? (lista.length ? '' : 'Nenhum item encontrado.') : (lista.length ? 'Itens ainda sem endereço (' + lista.length + '). Digite para buscar qualquer item.' : 'Todos os itens têm endereço. Digite para buscar e mudar um item de lugar.');
+  document.getElementById('mvLista').innerHTML = lista.map(i => `<div class="mv-res"><div class="d"><b>${esc(i.codigo)}</b> · ${esc(i.descricao)}<small>${enderecoValido(i.endereco) ? 'hoje em 📍 ' + esc(i.endereco) : 'sem endereço'}</small></div>
+    <button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="mvLigar('${esc(i.codigo)}','uso')">📍 Uso</button>
+    <button class="btn-sm" onclick="mvLigar('${esc(i.codigo)}','res')">📦 Reserva</button></div>`).join('');
+}
+async function mvLigar(cod, tipo) {
+  const it = itemPorCod(cod); if (!it) return; const end = mvEnd;
+  const salvar = async campos => { try { await EST.editarItem(cod, campos); showToast('✅ ' + cod + ' ligado em ' + end + (tipo === 'res' ? ' (reserva)' : '')); setTimeout(() => mvAbrir(end), 200); } catch (e) { showToast('❌ Erro: ' + e.message); } };
+  if (tipo === 'uso') {
+    const campos = { endereco: end, reservas: (it.reservas || []).filter(r => r !== end) };
+    if (enderecoValido(it.endereco) && it.endereco !== end)
+      showConfirm('📍', 'Mudar ' + cod + ' de lugar?', 'Hoje a posição de uso é ' + it.endereco + '. Vai passar para ' + end + '. Lembre de mudar a caixa de lugar também.', () => salvar(campos));
+    else await salvar(campos);
+  } else {
+    if (!enderecoValido(it.endereco)) { showToast('⚠️ Ligue primeiro a posição de USO deste item. A reserva vem depois.'); return; }
+    await salvar({ reservas: [...new Set([...(it.reservas || []), end])].sort() });
+  }
+}
+function mvDesligar(cod, tipo) {
+  const it = itemPorCod(cod); if (!it) return; const end = mvEnd;
+  const fazer = async () => { await EST.editarItem(cod, tipo === 'uso' ? { endereco: '' } : { reservas: (it.reservas || []).filter(r => r !== end) }); showToast('Desligado de ' + end); setTimeout(() => mvAbrir(end), 200); };
+  if (tipo === 'uso') showConfirm('⚠️', 'Desligar ' + cod + ' de ' + end + '?', 'O item fica sem posição de uso e aparece em Cadastros incompletos até ganhar um endereço novo.', fazer);
+  else fazer();
+}
 function renderMapa() {
+  renderMapaVisual();
   const el = document.getElementById('mapaLista'); if (!el) return;
   const ests = EST.mapa().estantes || [];
   el.innerHTML = ests.length === 0 ? '<div class="imp-meta">Nenhuma estante cadastrada. Sem o mapa, não é possível escolher endereços.</div>' :
@@ -2473,8 +2586,7 @@ async function salvarItem() {
   if (!dados.subcategoria) { showToast('⚠️ Escolha a subcategoria'); return; }
   if (!dados.descricao) { showToast('⚠️ Preencha a descrição'); return; }
   if (!(EST.mapa().estantes || []).length) { showToast('⚠️ Cadastre primeiro o mapa do almoxarifado (Cadastros e ajustes)'); return; }
-  if (!dados.endereco) { showToast('⚠️ Escolha o endereço: estante, prateleira e posição'); return; }
-  const ocup = ocupantePosicao(dados.endereco, itemState.codigo);
+  const ocup = dados.endereco ? ocupantePosicao(dados.endereco, itemState.codigo) : null;
   if (ocup) { showToast('⚠️ A posição ' + dados.endereco + ' já é do item ' + ocup.codigo + '. Cada posição guarda um item só.'); return; }
   if (g('itemMin') === '') { showToast('⚠️ Informe o estoque mínimo (pode ser 0)'); document.getElementById('itemMin').focus(); return; }
   dados.minimoDefinido = true;
@@ -2572,6 +2684,7 @@ function excluirLinha(idx, sel) {
   impState.linhas[idx].decisao = { acao: 'excluido', motivo: sel.value };
   renderImportacao();
 }
+function adiarLinha(idx) { impState.linhas[idx].decisao = { acao: 'adiado' }; renderImportacao(); }
 function solicitarLinha(idx) { impState.linhas[idx].decisao = { acao: 'solicitado', por: window.currentUserNome() }; renderImportacao(); }
 function desfazerLinha(idx) {
   const l = impState.linhas[idx];
@@ -2584,8 +2697,8 @@ function renderImportacao() {
   const admin = pode('cadastrar');
   // Para o admin, "cadastro solicitado" ainda é pendência; para o projetista, já está resolvido
   const pendente = l => !l.decisao || (admin && l.decisao.acao === 'solicitado');
-  const cont = { auto: 0, pend: 0, cad: 0, lig: 0, exc: 0, sol: 0 };
-  L.forEach(l => { const a = l.decisao && l.decisao.acao; if (pendente(l)) cont.pend++; else if (a === 'auto') cont.auto++; else if (a === 'cadastrado') cont.cad++; else if (a === 'ligado') cont.lig++; else if (a === 'solicitado') cont.sol++; else cont.exc++; });
+  const cont = { auto: 0, pend: 0, cad: 0, lig: 0, exc: 0, sol: 0, adi: 0 };
+  L.forEach(l => { const a = l.decisao && l.decisao.acao; if (pendente(l)) cont.pend++; else if (a === 'auto') cont.auto++; else if (a === 'cadastrado') cont.cad++; else if (a === 'ligado') cont.lig++; else if (a === 'solicitado') cont.sol++; else if (a === 'adiado') cont.adi++; else cont.exc++; });
   const anterior = EST.demandas().find(d => d.id === s.obra.id);
   document.getElementById('impObra').innerHTML = '🏗 <b>' + esc(s.obra.nome) + '</b> · VERSÃO ' + s.obra.versao + ' · ' + esc(s.arquivo) +
     '<br>' + s.totalExcel + ' LINHAS NO EXCEL → ' + L.length + ' ITENS DEPOIS DE LIMPAR E SOMAR' +
@@ -2593,7 +2706,7 @@ function renderImportacao() {
       (Object.values(anterior.separado || {}).some(v => v > 0) ? '<br>✅ O QUE JÁ FOI SEPARADO DA V' + anterior.versao + ' É MANTIDO E DESCONTADO DA NOVA DEMANDA' : '') : '');
   document.getElementById('impResumo').innerHTML =
     `<span class="imp-pill" style="color:#f0a500">⏳ ${cont.pend} A REVISAR</span><span class="imp-pill" style="color:var(--green)">✅ ${cont.auto} RECONHECIDOS</span>` +
-    `<span class="imp-pill">🆕 ${cont.cad} CADASTRADOS</span>${admin ? '' : `<span class="imp-pill">📨 ${cont.sol} PEDIDOS AO ADMIN</span>`}<span class="imp-pill">🔗 ${cont.lig} LIGADOS</span><span class="imp-pill" style="color:var(--red)">🚫 ${cont.exc} EXCLUÍDOS</span>` +
+    `<span class="imp-pill">🆕 ${cont.cad} CADASTRADOS</span>${admin ? '' : `<span class="imp-pill">📨 ${cont.sol} PEDIDOS AO ADMIN</span>`}<span class="imp-pill">🔗 ${cont.lig} LIGADOS</span>${cont.adi ? `<span class="imp-pill" style="color:#7a5cff">⏸ ${cont.adi} PARA DEPOIS</span>` : ''}<span class="imp-pill" style="color:var(--red)">🚫 ${cont.exc} EXCLUÍDOS</span>` +
     (s.pendenteId ? `<div style="width:100%;font-size:12px;color:var(--muted);margin-top:4px">📨 Enviado por <b>${esc(s.enviadoPor || '')}</b> em ${fmtData(s.enviadoEm)} para aprovação</div>` : '');
   const opcItens = '<option value="">🔗 LIGAR A ITEM EXISTENTE...</option>' + EST.itens().filter(i => i.ativo !== false)
     .sort((a, b) => a.codigo.localeCompare(b.codigo)).map(i => `<option value="${esc(i.codigo)}">${esc(i.codigo)} · ${esc(i.descricao)} (${esc(i.unidade)})</option>`).join('');
@@ -2611,9 +2724,11 @@ function renderImportacao() {
         ${admin ? `<button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="cadastrarLinha(${i})">🆕 CADASTRAR</button>`
                 : `<button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="solicitarLinha(${i})">📨 PEDIR CADASTRO AO ADMIN</button>`}
         <select onchange="ligarLinha(${i},this)">${opcItens}</select>
-        <select onchange="excluirLinha(${i},this)">${opcExc}</select></div>`;
+        <select onchange="excluirLinha(${i},this)">${opcExc}</select>
+        <button class="btn-sm" title="Não cadastrar agora. O item vai na obra como 'separar à mão'." onclick="adiarLinha(${i})">⏸ DEIXAR PARA DEPOIS</button></div>`;
     else if (d.acao === 'auto') estado = `<div class="imp-meta">✅ ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} (POR ${esc(l.via)}) <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="impState.linhas[${i}].decisao=null;renderImportacao()">REVISAR</span></div>`;
     else if (d.acao === 'solicitado') estado = `<div class="imp-meta">📨 CADASTRO PEDIDO AO ADMIN <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
+    else if (d.acao === 'adiado') estado = `<div class="imp-meta">⏸ PARA DEPOIS: não entra no estoque agora. Aparece na obra e na separação como <b>separar à mão</b>. <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     else if (d.acao === 'excluido') estado = `<div class="imp-meta">🚫 EXCLUÍDO: ${esc(d.motivo)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     else estado = `<div class="imp-meta">${d.acao === 'cadastrado' ? '🆕 CADASTRADO' : '🔗 LIGADO (SÓ NESTA OBRA)'}: ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     return `<div class="imp-row ${cls}"><div class="imp-top"><div class="imp-nome">${esc(l.chave)}</div><div class="imp-qtd">${fq(l.qtd)} ${esc(l.unidade)}</div></div>
@@ -2631,10 +2746,11 @@ function cancelarImportacao() {
   else sair();
 }
 function montarDemanda(s, anterior) {
-  const porItem = new Map(), excluidas = [], correcoes = [];
+  const porItem = new Map(), excluidas = [], correcoes = [], semCadastro = [];
   let auto = 0;
   s.linhas.forEach(l => {
     const d = l.decisao;
+    if (d.acao === 'adiado') { semCadastro.push({ designacao: l.chave, qtd: l.qtd, unidade: l.unidade }); return; }
     if (d.acao === 'excluido') {
       excluidas.push({ designacao: l.chave, qtd: l.qtd, unidade: l.unidade, motivo: d.motivo });
       const txt = d.motivo === 'ITEM ERRADO NO PROJETO' ? 'Corrigir o item no projeto' : 'Não exportar este componente na lista do almoxarifado';
@@ -2676,7 +2792,7 @@ function montarDemanda(s, anterior) {
   }
   const completo = novas.length > 0 && novas.every(l => (separado[l.itemId] || 0) >= l.qtd);
   const algum = Object.values(separado).some(v => v > 0);
-  return { versao: s.obra.versao, arquivo: s.arquivo, linhas: novas, excluidas, correcoes,
+  return { versao: s.obra.versao, arquivo: s.arquivo, linhas: novas, excluidas, correcoes, semCadastro,
     totalLinhas: total, linhasCorretas: auto, pctCorretas: total ? Math.round(auto / total * 100) : 0,
     separado, status: completo ? 'separada' : (algum ? 'parcial' : 'aguardando'), situacao: 'ativa',
     versaoAnterior: anterior ? anterior.versao : null, mudancas, excessos,
@@ -2738,6 +2854,7 @@ function abrirDemanda(obraId) {
   if (exc.length) html += `<div class="imp-row exc" style="opacity:1;margin-bottom:10px"><div class="imp-nome">⚠️ Separado a mais na versão anterior</div>
     <div class="imp-meta">A versão nova precisa de menos do que já saiu. Esse material deve voltar ao estoque: dê uma <b>entrada</b> com a observação "sobra ${esc(o.nome)}".</div>
     ${exc.map(x => `<div class="imp-meta">• <b>${esc(x.itemId)}</b> ${esc(x.descricao)}: separado ${fq(x.separado)}, precisa ${fq(x.necessario)} → <b>volta ${fq(x.sobra)} ${esc(x.unidade)}</b></div>`).join('')}</div>`;
+  html += boxSemCadastro(d);
   const mud = d.mudancas || [];
   if (mud.length) html += `<div class="imp-row pend" style="margin-bottom:10px"><div class="imp-nome">🔄 O que mudou da V${d.versaoAnterior} para a V${d.versao}</div>
     ${mud.map(m => `<div class="imp-meta">• <b>${esc(m.itemId)}</b> ${esc(m.descricao)}: ${m.antes === 0 ? '<b>novo</b> · ' + fq(m.depois) : m.depois === 0 ? '<b>saiu do projeto</b> (era ' + fq(m.antes) + ')' : fq(m.antes) + ' → <b>' + fq(m.depois) + '</b>'} ${esc(m.unidade)}</div>`).join('')}</div>`;
@@ -2969,7 +3086,7 @@ function situacao(i, reservado) {
 
 // ── Render geral
 function renderEstoque() {
-  renderEstoqueGrid(); renderPainel(); renderInicio(); renderSeparacao(); renderCompras(); renderAdminObras(); renderMovs(); atualizarBadges();
+  renderEstoqueGrid(); renderPainel(); renderInicio(); renderMapaVisual(); renderSeparacao(); renderCompras(); renderAdminObras(); renderMovs(); atualizarBadges();
   if (paginaAtual === 'admin') renderAdminItens();
   if (impState && document.getElementById('importOverlay').classList.contains('open')) renderImportacao();
   renderImportacoesPendentes();
@@ -3080,6 +3197,12 @@ function renderSeparacao() {
 }
 function abrirSeparacao(obraId) { sepObraAberta = { id: obraId, linhas: null }; renderSeparacao(); }
 function fecharSeparacao() { sepObraAberta = null; renderSeparacao(); }
+function boxSemCadastro(d) {
+  const sc = d.semCadastro || []; if (!sc.length || d.status === 'encerrada') return '';
+  return `<div class="imp-row" style="opacity:1;margin-bottom:12px;border-left:4px solid #7a5cff"><div class="imp-nome">⏸ Separar à mão (ainda sem cadastro no sistema)</div>
+    <div class="imp-meta">Esses itens não descontam do estoque. Pegue, confira e mande junto com a obra.</div>
+    ${sc.map(x => `<div class="imp-meta" style="font-size:15px">• <b>${esc(x.designacao)}</b> · ${fq(x.qtd)} ${esc(x.unidade)}</div>`).join('')}</div>`;
+}
 function renderSeparacaoDetalhe() {
   const d = EST.demandas().find(x => x.id === sepObraAberta.id);
   const lista = document.getElementById('sepLista'), det = document.getElementById('sepDetalhe');
@@ -3098,6 +3221,7 @@ function renderSeparacaoDetalhe() {
       <button class="btn btn-ghost" onclick="window.print()">🖨 Imprimir lista</button></div>
     <div class="card"><h3 style="font-size:18px">🏗 ${esc(o.nome)} · V${d.versao}</h3>
       <div style="color:var(--muted);font-size:14px">${L.length} itens a separar, em ordem de endereço. Marque cada item quando estiver separado. Se faltar material, ajuste a quantidade: o restante fica pendente.</div></div>
+    ${boxSemCadastro(d)}
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th class="no-print">✔</th><th>Endereço</th><th>Código</th><th>Descrição</th><th class="num">Pedido</th><th class="num">Saldo</th><th class="num">Separar agora</th></tr></thead><tbody>
     ${L.map((l, i) => { const it = itemPorCod(l.itemId) || { saldo: 0 }; const falta = l.pendente > it.saldo;
       return `<tr class="${l.ok ? 'sep-done' : ''} ${falta ? 'sep-falta' : ''}"><td class="no-print"><input type="checkbox" class="sep-chk" ${l.ok ? 'checked' : ''} onchange="marcarSep(${i},this.checked)"></td>
