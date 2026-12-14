@@ -197,7 +197,7 @@ window.EST = {
       tx.set(doc(db, 'alm_itens', codigo), {
         codigo, categoria: cat, subcategoria: dados.subcategoria || '',
         descricao: dados.descricao, unidade: dados.unidade,
-        maximo: Number(dados.maximo) || 0, refs: dados.refs || [], nomesTS: dados.nomesTS || [],
+        maximo: Number(dados.maximo) || 0, refs: dados.refs || [], nomesTS: dados.nomesTS || [], avisoSep: dados.avisoSep || '',
         endereco: dados.endereco || '', minimo: Number(dados.minimo) || 0, complementos: dados.complementos || [], reservas: dados.reservas || [],
         saldo: contagem, ativo: true, minimoDefinido: true, criadoEm: agora, criadoPor: responsavel || quem(), conta: emailAtual()
       });
@@ -212,7 +212,7 @@ window.EST = {
 
   // Altera dados do item (nunca o saldo, o código ou a categoria)
   editarItem: async (codigo, campos) => {
-    const permitido = ['subcategoria','descricao','unidade','maximo','refs','endereco','minimo','minimoDefinido','complementos','reservas','nomesTS'];
+    const permitido = ['subcategoria','descricao','unidade','maximo','refs','endereco','minimo','minimoDefinido','complementos','reservas','nomesTS','avisoSep'];
     const upd = {};
     permitido.forEach(k => { if (k in campos) upd[k] = campos[k]; });
     await updateDoc(doc(db, 'alm_itens', codigo), upd);
@@ -246,7 +246,7 @@ window.EST = {
         por: (info && info.por) || quem(), conta: emailAtual(), em: agora,
         obraId: (info && info.obraId) || null, obraNome: (info && info.obraNome) || null,
         motivo: (info && info.motivo) || '', obs: (info && info.obs) || '',
-        retiradoPor: (info && info.retiradoPor) || null, nf: (info && info.nf) || '', pedidoBaixado
+        retiradoPor: (info && info.retiradoPor) || null, nf: (info && info.nf) || '', cliente: (info && info.cliente) || '', ambiente: (info && info.ambiente) || '', pedidoBaixado
       });
       return novo;
     });
@@ -676,6 +676,11 @@ window.showLoadingOverlay = showLoadingOverlay;
   ::-webkit-scrollbar-thumb { background:var(--border); border-radius:2px; }
   @media(max-width:440px){ .grid { grid-template-columns:repeat(2,1fr); } }
   /* ══ LAYOUT COMPUTADOR (barra lateral) ══ */
+  /* Endereço no formato da etiqueta física da prateleira (amarela, letra preta, ▲) */
+  .etq{display:inline-flex;align-items:center;gap:.4em;background:#f7e600;color:#000 !important;font-family:Arial,Helvetica,sans-serif;font-weight:900;text-transform:uppercase;letter-spacing:.01em;border-top:1.5px dashed #333;padding:.16em .6em .12em;border-radius:2px;white-space:nowrap;line-height:1.15;box-shadow:0 1px 2px rgba(0,0,0,.18);vertical-align:middle}
+  .etq::before{content:'▲';font-size:.5em}
+  .etq-p{font-size:13px}.etq-m{font-size:20px}.etq-g{font-size:28px}
+  .etq.res{background:#fff6a8;opacity:.85}
   :root {
     --bg:#f3f5f9; --bg2:#eef1f6; --surface:#ffffff; --surface2:#f6f8fb; --border:#e2e6ee; --border2:#c9d0dc;
     --accent:#0b2a5b; --accent2:#1f5fd6; --red:#d6453b; --red-soft:rgba(214,69,59,.10); --green:#1a9b55; --green-soft:rgba(26,155,85,.10);
@@ -947,6 +952,8 @@ window.showLoadingOverlay = showLoadingOverlay;
     <div id="iniSep"></div>
     <div class="ini-tt">✅ SEPARADAS RECENTEMENTE</div>
     <div id="iniFeitas"></div>
+    <div class="ini-tt">📤 SAÍDAS AVULSAS RECENTES</div>
+    <div id="iniAvulsas"></div>
   </div>
 
   <div class="page" id="page-painel">
@@ -1071,7 +1078,7 @@ window.showLoadingOverlay = showLoadingOverlay;
       .mv-est{border-left:8px solid #555;border-right:8px solid #555;padding:0 8px;background:var(--surface);border-radius:4px}
       .mv-sh{border-bottom:6px solid #666;padding:8px 0 6px}.mv-sh .pl{font-size:13px;font-weight:800;margin-bottom:6px;color:var(--text)}
       .mv-row{display:flex;gap:6px}.mv-c{flex:1;min-width:0;min-height:82px;border:1.5px solid #333;border-radius:8px;padding:8px;cursor:pointer;display:flex;flex-direction:column;gap:4px;background:#fff;color:#111}
-      .mv-c:hover{outline:3px solid var(--accent2)}.mv-c .cd{font-family:'DM Mono',monospace;font-size:11px;font-weight:700;color:#555}
+      .mv-c:hover{outline:3px solid var(--accent2)}.mv-c .cd{align-self:flex-start;background:#f7e600;color:#000;font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:900;border-top:1px dashed #333;padding:1px 6px;border-radius:2px}.mv-c .cd::before{content:'▲ ';font-size:.6em}
       .mv-c .it{font-size:13px;font-weight:700;line-height:1.2}.mv-c .tg{font-size:11px;font-weight:700;color:#666;margin-top:auto}
       .mv-c.res{background:#e4e4e4}.mv-c.vz{border-style:dashed;color:#999;background:transparent}.mv-c.vz .it{color:#aaa;font-weight:600}
       .mv-chao{text-align:center;font-weight:800;font-size:13px;margin:6px 0 4px}
@@ -1327,12 +1334,17 @@ window.showLoadingOverlay = showLoadingOverlay;
     <div class="modal-title" id="movTitle">Registrar</div>
     <div class="modal-tool-name" id="movItemNome"></div>
     <div class="modal-info" id="movItemInfo"></div>
+    <div id="movEnd" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:var(--surface2);border:2px solid var(--border2);border-radius:12px;padding:12px 16px;margin-bottom:14px"></div>
     <div style="display:flex;gap:8px;margin-bottom:14px">
       <div class="radio-btn" data-mtipo="entrada" onclick="setMovTipo('entrada')">📥 ENTRADA</div>
       <div class="radio-btn" data-mtipo="saida" onclick="setMovTipo('saida')">📤 SAÍDA</div>
     </div>
     <div class="form-group"><label id="movQtdLabel">Quantidade</label><input type="number" id="movQtd" min="0" step="any" placeholder="0"></div>
-    <div class="form-group" id="movDestinoWrap"><label>Destino</label><select id="movDestino"></select></div>
+    <div class="form-group" id="movDestinoWrap"><label>Destino *</label><select id="movDestino" onchange="movDestinoMudou()"></select>
+      <div id="movObraNova" style="display:none;gap:8px;margin-top:8px">
+        <div style="flex:1"><label>Cliente *</label><input type="text" id="movCliente" list="dlClientes" placeholder="EX: CAONÍ" autocomplete="off"></div>
+        <div style="flex:1"><label>Ambiente *</label><input type="text" id="movAmbiente" list="dlAmbientes" placeholder="EX: BANHEIRO 3" autocomplete="off"></div>
+      </div><datalist id="dlClientes"></datalist><datalist id="dlAmbientes"></datalist></div>
     <div class="form-group" id="movEmpWrap"><label>Retirado por (quem leva o material)</label><div class="emp-grid" id="movEmpGrid"></div></div>
     <div class="form-group" id="movNFWrap"><label>Nº da nota fiscal *</label><input type="text" id="movNF" inputmode="numeric" autocomplete="off" placeholder="NÚMERO DA NF DO FORNECEDOR">
       <label data-perm="admin" style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px;cursor:pointer;text-transform:none;letter-spacing:0"><input type="checkbox" id="movSemNF" style="width:auto"> Entrada sem nota (só admin · explique na observação)</label></div>
@@ -1365,6 +1377,8 @@ window.showLoadingOverlay = showLoadingOverlay;
     </div>
     <div class="form-group"><label>Nome no TopSolid <span style="font-weight:400;color:var(--muted)">(designação exata que vem no Excel · é por ele que o sistema reconhece o item na importação · mais de um: separe com | )</span></label>
       <input type="text" id="itemNomeTS" placeholder="EX: METALLA 330 - RETA"></div>
+    <div class="form-group"><label>⚠️ Aviso na separação <span style="font-weight:400;color:var(--muted)">(aparece em destaque para quem separa · ex.: peça que vem na mesma caixa)</span></label>
+      <input type="text" id="itemAviso" placeholder="EX: NÃO ESQUECER A TRAVA QUE VEM NA CAIXA"></div>
     <div style="display:flex;gap:10px">
       <div class="form-group" style="flex:2"><label>Endereço <span style="font-weight:400;color:var(--muted)">(ou ligue depois no Mapa)</span> <span id="endPreview" style="font-family:'DM Mono';color:var(--accent2);margin-left:6px"></span></label>
         <div style="display:flex;gap:6px"><select id="endEst" onchange="endMudou('est')" style="flex:1"></select><select id="endPrat" onchange="endMudou('prat')" style="flex:1"></select><select id="endGav" onchange="endMudou('gav')" style="flex:1"></select></div>
@@ -2201,12 +2215,21 @@ function abrirMov(codigo) {
   movState = { codigo, tipo: estPendingTipo || null, emp: '' };
   estPendingTipo = null;
   document.getElementById('movItemNome').textContent = it.codigo + ' · ' + it.descricao;
-  document.getElementById('movItemInfo').textContent = 'SALDO: ' + fq(it.saldo) + ' ' + it.unidade + (it.endereco ? ' · 📍 ' + it.endereco : '') + ((it.reservas || []).length ? ' · 📦 ' + txtReserva(it.reservas) : '');
+  document.getElementById('movItemInfo').textContent = 'SALDO: ' + fq(it.saldo) + ' ' + it.unidade;
+  document.getElementById('movEnd').innerHTML = (it.endereco ? etq(it.endereco, 'g') : '<div style="font-size:18px;font-weight:800;color:var(--red)">⚠️ Item sem endereço</div>') +
+    ((it.reservas || []).length ? `<div style="font-size:15px;font-weight:700">📦 ${esc(txtReserva(it.reservas))}</div>` : '') +
+    (it.avisoSep ? `<div style="flex-basis:100%;background:#ff8a00;color:#000;font-size:17px;font-weight:900;padding:6px 12px;border-radius:6px">⚠️ ${esc(it.avisoSep)}</div>` : '');
   document.getElementById('movQtd').value = '';
   document.getElementById('movObs').value = ''; document.getElementById('movNF').value = ''; document.getElementById('movSemNF').checked = false;
   const dest = document.getElementById('movDestino');
-  dest.innerHTML = '<option value="">ESCOLHA A OBRA...</option><option value="__INTERNO__">🏭 USO INTERNO</option>' +
-    [...EST.obras()].sort((a, b) => (b.atualizadaEm || '').localeCompare(a.atualizadaEm || '')).map(o => `<option value="${esc(o.id)}">🏗 ${esc(o.nome)}</option>`).join('');
+  const ativas = EST.obras().filter(o => !o.situacao || o.situacao === 'ativa');
+  dest.innerHTML = '<option value="">ESCOLHA O DESTINO...</option><option value="__NOVA__">➕ OUTRA OBRA (DIGITAR CLIENTE E AMBIENTE)</option><option value="__INTERNO__">🏭 USO INTERNO</option>' +
+    [...ativas].sort((a, b) => (b.atualizadaEm || '').localeCompare(a.atualizadaEm || '')).map(o => `<option value="${esc(o.id)}">🏗 ${esc(o.nome)}</option>`).join('');
+  const uniq = a => [...new Set(a.filter(Boolean).map(x => String(x).toUpperCase()))].sort();
+  document.getElementById('dlClientes').innerHTML = uniq([...EST.obras().map(o => o.cliente), ...EST.movs().map(m => m.cliente)]).map(c => `<option value="${esc(c)}">`).join('');
+  document.getElementById('dlAmbientes').innerHTML = uniq([...EST.obras().map(o => o.ambiente), ...EST.movs().map(m => m.ambiente)]).map(c => `<option value="${esc(c)}">`).join('');
+  document.getElementById('movCliente').value = ''; document.getElementById('movAmbiente').value = '';
+  movDestinoMudou();
   document.getElementById('movEmpGrid').innerHTML = !DB.emps().length ? '<div class="imp-meta" style="grid-column:1/-1">⚠️ Nenhum funcionário cadastrado. Peça ao administrador para cadastrar em <b>Cadastros e ajustes → Funcionários</b>.</div>' : DB.emps().map(e =>
     `<div class="emp-btn" data-emp="${esc(e.name)}" onclick="selMovEmp(this)"><span class="emp-icon">${e.icon || '👷'}</span>${esc(e.name)}</div>`).join('');
   setMovTipo(movState.tipo);
@@ -2216,6 +2239,7 @@ function selMovEmp(el) {
   document.querySelectorAll('#movEmpGrid .emp-btn').forEach(b => b.classList.remove('selected'));
   el.classList.add('selected'); movState.emp = el.dataset.emp;
 }
+function movDestinoMudou() { document.getElementById('movObraNova').style.display = document.getElementById('movDestino').value === '__NOVA__' ? 'flex' : 'none'; }
 function setMovTipo(t) {
   movState.tipo = t;
   document.querySelectorAll('[data-mtipo]').forEach(b => b.classList.toggle('selected', b.dataset.mtipo === t));
@@ -2248,9 +2272,14 @@ async function confirmarMov() {
   }
   if (movState.tipo === 'saida') {
     const d = document.getElementById('movDestino').value;
-    if (!d) { showToast('⚠️ Escolha a obra ou uso interno'); return; }
+    if (!d) { showToast('⚠️ Escolha para onde vai o material'); return; }
     if (d === '__INTERNO__') info = { ...info, obraId: null, obraNome: 'USO INTERNO' };
-    else { const o = EST.obras().find(x => x.id === d); info = { ...info, obraId: d, obraNome: o ? o.nome : d }; }
+    else if (d === '__NOVA__') {
+      const cli = document.getElementById('movCliente').value.trim().toUpperCase(), amb = document.getElementById('movAmbiente').value.trim().toUpperCase();
+      if (!cli || !amb) { showToast('⚠️ Informe o CLIENTE e o AMBIENTE da obra'); document.getElementById(cli ? 'movAmbiente' : 'movCliente').focus(); return; }
+      info = { ...info, obraId: null, obraNome: amb + ' – ' + cli, cliente: cli, ambiente: amb };
+    }
+    else { const o = EST.obras().find(x => x.id === d); info = { ...info, obraId: d, obraNome: o ? o.nome : d, cliente: o ? o.cliente || '' : '', ambiente: o ? o.ambiente || '' : '' }; }
   }
   const b = document.getElementById('btnMovOk'); b.disabled = true;
   try {
@@ -2285,7 +2314,7 @@ function abrirCadastroItem(pre) {
   const set = (id, v) => { document.getElementById(id).value = v == null ? '' : v; };
   set('itemCat', pre.categoria || 'FER'); document.getElementById('itemCat').disabled = false;
   set('itemDesc', pre.descricao); set('itemUn', pre.unidade || 'UN');
-  set('itemMax', ''); set('itemFab', pre.fabricante); set('itemRef', pre.ref); set('itemNomeTS', pre.nomeTS || ''); preencherEndereco(''); set('itemMin', ''); set('itemContagem', '');
+  set('itemMax', ''); set('itemFab', pre.fabricante); set('itemRef', pre.ref); set('itemNomeTS', pre.nomeTS || ''); set('itemAviso', ''); preencherEndereco(''); set('itemMin', ''); set('itemContagem', '');
   document.getElementById('itemContagemWrap').style.display = 'block';
   document.getElementById('itemAjusteWrap').style.display = 'none';
   document.getElementById('btnItemOk').textContent = 'Cadastrar e gerar código';
@@ -2303,7 +2332,7 @@ function editarItem(codigo) {
   set('itemCat', it.categoria); document.getElementById('itemCat').disabled = true;
   set('itemDesc', it.descricao); set('itemUn', it.unidade);
   set('itemMax', it.maximo || ''); const r = (it.refs || [])[0] || {};
-  set('itemFab', r.fabricante); set('itemRef', r.ref); set('itemNomeTS', (it.nomesTS || []).join(' | ')); preencherEndereco(it.endereco); set('itemMin', it.minimoDefinido ? (it.minimo || 0) : '');
+  set('itemFab', r.fabricante); set('itemRef', r.ref); set('itemNomeTS', (it.nomesTS || []).join(' | ')); set('itemAviso', it.avisoSep || ''); preencherEndereco(it.endereco); set('itemMin', it.minimoDefinido ? (it.minimo || 0) : '');
   document.getElementById('itemContagemWrap').style.display = 'none';
   document.getElementById('itemAjusteWrap').style.display = 'block';
   document.getElementById('itemSaldoInfo').textContent = 'SALDO NO SISTEMA: ' + fq(it.saldo) + ' ' + it.unidade;
@@ -2353,6 +2382,7 @@ function renderReservas() {
     L.map((e, k) => `<div class="imp-meta" style="display:flex;align-items:center;gap:8px;margin:3px 0">📦 <b>${esc(e)}</b>${enderecoValido(e) ? '' : ' <span style="color:var(--red)">fora do mapa</span>'}
       <button type="button" class="btn-sm del" style="margin-left:auto" onclick="remReserva(${k})">Remover</button></div>`).join('');
 }
+const etq = (e, t) => e ? `<span class="etq etq-${t || 'p'}">${esc(e)}</span>` : '';
 const txtReserva = r => (r && r.length) ? 'reserva: ' + r.join(', ') : '';
 // ── Complementos: itens fixos que sempre acompanham outro (ex.: capa do caneco da dobradiça)
 function prepararComplementos(lista) {
@@ -2490,7 +2520,7 @@ function mvAbrir(end) {
     mvEnd = end;
     const p = parseEnd(end), inteira = !p.pos;
     const o = mvOcupacao()[end] || [];
-    document.getElementById('mvTitulo').textContent = '📍 ' + end + (inteira ? ' · prateleira inteira' : '');
+    document.getElementById('mvTitulo').innerHTML = etq(end, 'm') + (inteira ? ' · prateleira inteira' : '');
     document.getElementById('mvAtual').innerHTML = !o.length ? '<div class="imp-meta">Compartimento <b>vazio</b>.</div>' : o.map(x => `<div class="mv-res"><div class="d"><b>${esc(x.i.codigo)}</b> · ${esc(x.i.descricao)}<small>${x.t === 'uso' ? '📍 Posição de USO deste item' : '📦 RESERVA deste item (uso em ' + esc(x.i.endereco || '—') + ')'}</small></div>
       <button class="btn-sm del" onclick="mvDesligar('${esc(x.i.codigo)}','${x.t}')">Desligar</button></div>`).join('');
     const bloqueado = o.length && !inteira;
@@ -2696,6 +2726,7 @@ async function salvarItem() {
     const pai = EST.itens().find(i => (i.complementos || []).some(c => c.item === itemState.codigo));
     if (pai) { showToast('⚠️ Este item já é complemento de ' + pai.codigo + '. Complemento de complemento não é permitido.'); return; }
   }
+  dados.avisoSep = document.getElementById('itemAviso').value.trim().toUpperCase();
   dados.nomesTS = [...new Set(document.getElementById('itemNomeTS').value.split('|').map(x => x.trim().toUpperCase()).filter(Boolean))];
   for (const n of dados.nomesTS) {
     const dn = EST.itens().find(i => i.codigo !== itemState.codigo && (i.nomesTS || []).some(x => TS.norm(x) === TS.norm(n)));
@@ -2974,7 +3005,7 @@ function abrirDemanda(obraId) {
   html += linhas.map(l => `<div class="imp-row ${l.falta > 0 ? 'exc' : 'ok'}" style="opacity:1">
       <div class="imp-top"><div class="imp-nome">${esc(l.itemId)} · ${esc(l.descricao)}</div><div class="imp-qtd">${fq(l.qtd)} ${esc(l.unidade)}</div></div>
       ${(l.complementoDe || []).length ? '<div class="imp-meta">🔗 Complemento de ' + l.complementoDe.map(esc).join(', ') + (l.designacoes && l.designacoes.length ? ' + veio do TopSolid' : '') + '</div>' : ''}
-      <div class="imp-meta">${l.ja ? 'Separado ' + fq(l.ja) + ' · ' : ''}${l.pend > 0 ? 'Falta separar ' + fq(l.pend) + ' · saldo ' + fq(l.saldo) + (l.falta > 0 ? ' · <b style="color:var(--red)">faltam ' + fq(l.falta) + ' no estoque</b>' : ' · ✅ disponível') : '✅ separado'}${l.endereco ? ' · 📍 ' + esc(l.endereco) : ''}${l.reservas.length ? ' · 📦 ' + esc(txtReserva(l.reservas)) : ''}</div></div>`).join('');
+      <div class="imp-meta">${l.ja ? 'Separado ' + fq(l.ja) + ' · ' : ''}${l.pend > 0 ? 'Falta separar ' + fq(l.pend) + ' · saldo ' + fq(l.saldo) + (l.falta > 0 ? ' · <b style="color:var(--red)">faltam ' + fq(l.falta) + ' no estoque</b>' : ' · ✅ disponível') : '✅ separado'}${l.endereco ? ' · ' + etq(l.endereco, 'p') : ''}${l.reservas.length ? ' · 📦 ' + esc(txtReserva(l.reservas)) : ''}</div></div>`).join('');
   document.getElementById('demLista').innerHTML = html;
   const cor = d.correcoes || [];
   const acoes = !pode('obraStatus') ? '<div class="imp-meta">Só o administrador conclui ou cancela obras.</div>' : d.status === 'encerrada'
@@ -3058,7 +3089,7 @@ function renderAdminItens() {
     const falta = inc ? [!enderecoValido(i.endereco) ? 'endereço' : '', !i.minimoDefinido ? 'mínimo' : '', !subcatValida(i) ? 'subcategoria' : ''].filter(Boolean).join(', ') : '';
     rows += `<tr class="click${inc ? ' inc' : ''}" onclick="editarItem('${esc(i.codigo)}')"><td class="cod">${esc(i.codigo)}</td>
       <td><b>${esc(i.descricao)}</b>${inc ? `<div style="font-size:12px;color:#b07800">⚠️ falta: ${falta}</div>` : ''}</td>
-      <td>${i.endereco ? (enderecoValido(i.endereco) ? '📍 ' : '⚠️ ') + esc(i.endereco) : '<span style="color:var(--muted)">—</span>'}${(i.reservas || []).length ? `<div style="font-size:12px;color:var(--muted)">📦 ${esc(i.reservas.join(', '))}</div>` : ''}</td>
+      <td>${i.endereco ? (enderecoValido(i.endereco) ? etq(i.endereco, 'p') : '⚠️ ' + esc(i.endereco)) : '<span style="color:var(--muted)">—</span>'}${(i.reservas || []).length ? `<div style="font-size:12px;color:var(--muted)">📦 ${esc(i.reservas.join(', '))}</div>` : ''}</td>
       <td style="font-size:12px;color:var(--muted)">${esc((i.refs || []).map(r => (r.fabricante ? r.fabricante + ' ' : '') + r.ref).join(', ') || '—')}</td>
       <td class="num">${i.minimoDefinido ? fq(i.minimo || 0) + ' / ' + (i.maximo ? fq(i.maximo) : '—') : '—'}</td>
       <td class="num"><b>${fq(i.saldo)}</b> ${esc(i.unidade)}</td>
@@ -3205,7 +3236,7 @@ function faltasObras() {
 }
 function htmlFaltas(grande) {
   const F = faltasObras(); if (!F.length) return '';
-  const linha = f => `<div class="fa-it"><div class="fa-d">${esc(f.descricao)}<small>${f.endereco ? '📍 ' + esc(f.endereco) + ' · ' : ''}para ${f.obras.map(o => esc(o.obra)).join(', ')}</small></div>
+  const linha = f => `<div class="fa-it"><div class="fa-d">${esc(f.descricao)}<small>${f.endereco ? etq(f.endereco, 'p') + ' · ' : ''}para ${f.obras.map(o => esc(o.obra)).join(', ')}</small></div>
     <div class="fa-q">FALTAM <b>${fq(f.falta)}</b> ${esc(f.unidade)}<small>tem ${fq(f.saldo)} no estoque</small></div>
     <div class="fa-p ${f.cobre ? 'ok' : ''}">${f.pedidoQtd ? (f.cobre ? '🛒 Pedido feito: ' : '🛒 Pedido não cobre: ') + fq(f.pedidoQtd) + ' ' + esc(f.unidade) : '❗ SEM PEDIDO DE COMPRA'}</div></div>`;
   const semPed = F.filter(f => !f.cobre).length;
@@ -3261,7 +3292,7 @@ function renderEstoqueGrid() {
     ? `<tr><td colspan="9" style="text-align:center;padding:40px;color:var(--muted)">${EST.itens().length ? 'Nenhum item encontrado' : 'Catálogo vazio — os itens entram pela importação do TopSolid ou pelo cadastro manual'}</td></tr>`
     : itens.map(i => { const res = r[i.codigo] || 0; return `<tr class="click" onclick="abrirMov('${esc(i.codigo)}')">
         <td class="cod">${esc(i.codigo)}</td><td><b>${esc(i.descricao)}</b></td><td>${esc(i.subcategoria || '')}</td>
-        <td>${i.endereco ? '📍 ' + esc(i.endereco) : '<span style="color:var(--muted)">—</span>'}${(i.reservas || []).length ? `<div style="font-size:12px;color:var(--muted)">📦 ${esc(txtReserva(i.reservas))}</div>` : ''}</td>
+        <td>${i.endereco ? etq(i.endereco, 'p') : '<span style="color:var(--muted)">—</span>'}${(i.reservas || []).length ? `<div style="font-size:12px;color:var(--muted)">📦 ${esc(txtReserva(i.reservas))}</div>` : ''}</td>
         <td class="num"><b>${fq(i.saldo)}</b> ${esc(i.unidade)}</td><td class="num">${res ? fq(res) : '—'}</td>
         <td class="num">${fq(i.saldo - res)}</td><td class="num">${fq(i.minimo || 0)} / ${i.maximo ? fq(i.maximo) : '—'}</td><td>${situacao(i, res)}</td></tr>`; }).join('');
 }
@@ -3288,8 +3319,8 @@ function renderInicio() {
     const palavras = q.split(/\s+/);
     const achados = EST.itens().filter(i => i.ativo !== false && palavras.every(p => [i.codigo, i.descricao, i.subcategoria, ...(i.refs || []).map(r => r.ref)].join(' ').toUpperCase().includes(p))).slice(0, 8);
     res.innerHTML = !achados.length ? '<div class="ini-it" style="font-size:19px">Nenhum item encontrado. Confira o nome ou chame o responsável.</div>' : achados.map(i =>
-      `<div class="ini-it${iniTipo ? ' ac' : ''}"${iniTipo ? ` onclick="iniEscolher('${esc(i.codigo)}')"` : ''}><div class="d">${esc(i.descricao)}${(i.reservas || []).length ? `<small>📦 reserva: ${esc(i.reservas.join(', '))}</small>` : ''}</div>
-        <div class="e">${i.endereco ? '📍 ' + esc(i.endereco) : '<span style="font-size:18px;color:var(--muted)">sem endereço</span>'}</div>
+      `<div class="ini-it${iniTipo ? ' ac' : ''}"${iniTipo ? ` onclick="iniEscolher('${esc(i.codigo)}')"` : ''}><div class="d">${esc(i.descricao)}${i.avisoSep ? `<small style="color:#b35c00">⚠️ ${esc(i.avisoSep)}</small>` : ''}${(i.reservas || []).length ? `<small>📦 reserva: ${esc(i.reservas.join(', '))}</small>` : ''}</div>
+        <div class="e">${i.endereco ? etq(i.endereco, 'm') : '<span style="font-size:18px;color:var(--muted)">sem endereço</span>'}</div>
         <div class="q"><b>${fq(i.saldo)}</b> ${esc(i.unidade)}</div>${iniTipo ? `<div class="go" style="font-size:18px;font-weight:800;color:#fff;background:${iniTipo === 'entrada' ? 'var(--green)' : 'var(--red)'};border-radius:12px;padding:12px 18px">${iniTipo === 'entrada' ? 'RECEBER' : 'DAR SAÍDA'} ›</div>` : ''}</div>`).join('');
   }
   const seps = EST.demandas().filter(d => temPendencia(d)).sort((a, b) => (a.importadoEm || '').localeCompare(b.importadoEm || ''));
@@ -3297,6 +3328,7 @@ function renderInicio() {
   const fora = (DB.tools() || []).filter(t => t.status === 'out').length;
   document.getElementById('iniTools').textContent = fora ? ' · ' + fora + ' fora' : '';
   document.getElementById('iniFeitas').innerHTML = htmlSeparadas(5, true);
+  document.getElementById('iniAvulsas').innerHTML = htmlAvulsas(8, true);
   document.getElementById('iniFaltas').innerHTML = htmlFaltas(true);
   document.getElementById('iniSep').innerHTML = !seps.length ? '<div class="ini-it" style="font-size:19px;color:var(--muted)">✅ Nada para separar agora.</div>' : seps.map(d => {
     const o = EST.obras().find(x => x.id === d.id) || { nome: d.id }; const n = temPendencia(d);
@@ -3356,6 +3388,16 @@ function separacoesFeitas(limite) {
     (d.separacoes || []).forEach((s, k) => L.push({ obraId: d.id, obra: o.nome, k, ...s })); });
   return L.sort((a, b) => (b.em || '').localeCompare(a.em || '')).slice(0, limite || 1000);
 }
+function saidasAvulsas(limite) {
+  return EST.movs().filter(m => m.tipo === 'saida' && !String(m.obs || '').startsWith('SEPARAÇÃO')).slice(0, limite || 1000);
+}
+function htmlAvulsas(limite, grande) {
+  const L = saidasAvulsas(limite);
+  if (!L.length) return `<div class="${grande ? 'ini-it' : 'imp-meta'}" style="color:var(--muted)${grande ? ';font-size:18px' : ''}">Nenhuma saída avulsa registrada.</div>`;
+  return L.map(m => { const it = itemPorCod(m.itemId) || {};
+    return `<div class="ini-it" style="border-left:6px solid var(--red)"><div class="d">${esc(m.descricao || m.itemId)}<small>${fmtData(m.em)} · para ${esc(m.obraNome || '—')} · levou ${esc(m.retiradoPor || '—')} · registrou ${esc(m.por || '—')}${m.obs ? ' · ' + esc(m.obs) : ''}</small></div>
+      <div class="e">${it.endereco ? etq(it.endereco, 'm') : ''}</div><div class="q"><b>${fq(m.qtd)}</b> ${esc(m.unidade || '')}</div></div>`; }).join('');
+}
 function htmlSeparadas(limite, grande) {
   const L = separacoesFeitas(limite);
   if (!L.length) return `<div class="${grande ? 'ini-it' : 'imp-meta'}" style="color:var(--muted)${grande ? ';font-size:18px' : ''}">Nenhuma separação registrada ainda.</div>`;
@@ -3370,7 +3412,7 @@ function abrirSepHist(obraId, k) {
   document.getElementById('shTitulo').textContent = '🧺 ' + o.nome;
   document.getElementById('shInfo').textContent = 'SEPARADO EM ' + fmtData(s.em) + ' POR ' + (s.por || '—') + ' · VERSÃO ' + (s.versao || d.versao) + (s.completo ? ' · SEPARAÇÃO COMPLETA' : ' · PARCIAL');
   document.getElementById('shLista').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Endereço</th><th>Item</th><th class="num">Qtd</th></tr></thead><tbody>${
-    (s.itens || []).map(i => `<tr><td>${i.endereco ? '📍 ' + esc(i.endereco) : '—'}</td><td><b>${esc(i.descricao || i.itemId)}</b><div style="font-size:12px;color:var(--muted)">${esc(i.itemId || 'sem cadastro')}</div></td><td class="num"><b>${fq(i.qtd)}</b> ${esc(i.unidade || '')}</td></tr>`).join('')}</tbody></table></div>`;
+    (s.itens || []).map(i => `<tr><td>${i.endereco ? etq(i.endereco, 'p') : '—'}</td><td><b>${esc(i.descricao || i.itemId)}</b><div style="font-size:12px;color:var(--muted)">${esc(i.itemId || 'sem cadastro')}</div></td><td class="num"><b>${fq(i.qtd)}</b> ${esc(i.unidade || '')}</td></tr>`).join('')}</tbody></table></div>`;
   document.getElementById('sepHistOverlay').classList.add('open');
 }
 function abrirSeparacao(obraId) { sepObraAberta = { id: obraId, linhas: null }; renderSeparacao(); }
@@ -3391,7 +3433,7 @@ function renderSeparacaoDetalhe() {
   // Monta as linhas uma vez e preserva o que o funcionário já marcou
   if (!sepObraAberta.linhas) {
     sepObraAberta.linhas = pendentesDaDemanda(d).map(l => { const it = itemPorCod(l.itemId) || {};
-      return { itemId: l.itemId, descricao: it.descricao || l.descricao, complementoDe: l.complementoDe || [], reservas: it.reservas || [], unidade: it.unidade || l.unidade, endereco: it.endereco || '', pendente: l.pendente, qtd: Math.min(l.pendente, Math.max(0, it.saldo || 0)), ok: false, menos: false }; })
+      return { itemId: l.itemId, descricao: it.descricao || l.descricao, aviso: it.avisoSep || '', complementoDe: l.complementoDe || [], reservas: it.reservas || [], unidade: it.unidade || l.unidade, endereco: it.endereco || '', pendente: l.pendente, qtd: Math.min(l.pendente, Math.max(0, it.saldo || 0)), ok: false, menos: false }; })
       .sort((a, b) => (a.endereco || 'ZZZ').localeCompare(b.endereco || 'ZZZ') || a.itemId.localeCompare(b.itemId));
     sepObraAberta.mao = [];   // itens 'deixar para depois' não aparecem na separação (ficam só na tela da obra, para o admin)
   }
@@ -3405,8 +3447,9 @@ function renderSeparacaoDetalhe() {
     if (g !== grupo) { grupo = g; cards += `<div class="sc-grp">${g}</div>`; }
     const it = itemPorCod(l.itemId) || { saldo: 0 }; const falta = l.pendente > it.saldo;
     cards += `<div class="sc ${l.ok ? 'ok' : ''}">
-      <div class="sc-end">${l.endereco ? '📍 ' + esc(l.endereco) : '<span style="font-size:18px">sem endereço</span>'}${(l.reservas || []).length ? `<small>📦 ${esc(txtReserva(l.reservas))}</small>` : ''}</div>
+      <div class="sc-end">${l.endereco ? etq(l.endereco, 'g') : '<span style="font-size:18px">sem endereço</span>'}${(l.reservas || []).length ? `<small>📦 ${esc(txtReserva(l.reservas))}</small>` : ''}</div>
       <div class="sc-desc">${esc(l.descricao)}
+        ${l.aviso ? `<div class="sc-aviso">⚠️ ${esc(l.aviso)}</div>` : ''}
         ${(l.complementoDe || []).length ? `<small>🔗 vai junto com ${l.complementoDe.map(c => esc(nomeItem(c))).join(', ')}</small>` : ''}
         ${falta ? `<small class="sc-falta">⚠️ Pedido ${fq(l.pendente)} ${esc(l.unidade)}, mas só tem ${fq(it.saldo)} no estoque</small>` : ''}
         ${l.qtd < l.pendente && !falta ? `<small class="sc-falta">✂️ Separando menos: ${fq(l.pendente - l.qtd)} ${esc(l.unidade)} ficam pendentes</small>` : ''}</div>
@@ -3425,7 +3468,7 @@ function renderSeparacaoDetalhe() {
     .sc{display:flex;align-items:center;gap:18px;background:var(--surface);border:2px solid var(--border);border-radius:14px;padding:16px 18px;margin-bottom:10px}
     .sc.ok{background:#e3f6ea;border-color:var(--green)}.sc.mao{border-style:dashed;border-color:#8a72e0}
     .sc-end{min-width:210px;font-size:24px;font-weight:800;white-space:nowrap}.sc-end small,.sc-desc small{display:block;font-size:14px;font-weight:700;color:var(--muted);margin-top:4px;white-space:normal}
-    .sc-desc{flex:1;font-size:19px;font-weight:700;line-height:1.25}.sc-desc .sc-falta{color:var(--red)}
+    .sc-desc{flex:1;font-size:19px;font-weight:700;line-height:1.25}.sc-aviso{display:inline-block;margin-top:6px;background:#ff8a00;color:#000;font-size:16px;font-weight:900;padding:5px 10px;border-radius:6px}.sc-desc .sc-falta{color:var(--red)}
     .sc-qtd{text-align:center;min-width:130px;font-size:17px;font-weight:700}.sc-qtd span{display:block;font-size:13px;letter-spacing:.08em;color:var(--muted)}.sc-qtd b{font-size:34px;font-weight:900}
     .sc-qtd a{display:inline-block;margin-top:4px;font-size:13px;text-decoration:underline;cursor:pointer;color:var(--muted)}.sc-qtd input{width:100px;font-size:20px;font-weight:800;padding:6px;margin-top:4px;text-align:center}
     .sc-bt{min-width:150px;padding:20px 12px;border-radius:12px;border:2px solid var(--green);background:#fff;color:var(--green);font:inherit;font-size:20px;font-weight:900;cursor:pointer}
@@ -3446,7 +3489,11 @@ function renderSeparacaoDetalhe() {
                : `<button class="btn btn-ghost" style="width:auto;padding:14px 22px" ${marcados ? '' : 'disabled'} onclick="finalizarSeparacao()">Confirmar parcial (${marcados} de ${total}) · o resto fica pendente</button>`}
     </div>`;
 }
-function marcarSep(i, v) { sepObraAberta.linhas[i].ok = v; renderSeparacaoDetalhe(); }
+function marcarSep(i, v) {
+  const l = sepObraAberta.linhas[i];
+  if (v && l.aviso) { showConfirm('⚠️', l.aviso, 'Confirme que separou junto com ' + l.descricao + '.', () => { l.ok = true; renderSeparacaoDetalhe(); }); return; }
+  l.ok = v; renderSeparacaoDetalhe();
+}
 function marcarMao(k, v) { sepObraAberta.mao[k].ok = v; renderSeparacaoDetalhe(); }
 function menosSep(i) { sepObraAberta.linhas[i].menos = true; renderSeparacaoDetalhe(); }
 function qtdSep(i, v) { const l = sepObraAberta.linhas[i]; let q = parseFloat(v) || 0; if (q > l.pendente) { q = l.pendente; showToast('⚠️ Não pode separar mais do que o pedido'); } l.qtd = Math.max(0, q); l.menos = false; renderSeparacaoDetalhe(); }
