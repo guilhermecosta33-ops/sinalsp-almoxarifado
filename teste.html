@@ -254,6 +254,14 @@ window.EST = {
   usuarios: () => window._usuarios,
   // Importação do projetista com item novo: fica aguardando o admin
   salvarImportacaoPendente: async (obj) => { await setDoc(doc(db, 'alm_importacoes', obj.id), JSON.parse(JSON.stringify(obj))); },
+  // Exclui o item e as movimentações dele (usar só para item criado por engano ou de teste)
+  excluirItem: async (codigo) => {
+    const movs = await getDocs(movsCol);
+    const alvo = movs.docs.filter(d => d.data().itemId === codigo);
+    for (const d of alvo) await deleteDoc(d.ref);
+    await deleteDoc(doc(db, 'alm_itens', codigo));
+    return alvo.length;
+  },
   removerImportacaoPendente: async (id) => { await deleteDoc(doc(db, 'alm_importacoes', id)); },
 
   // Separação: grava o que já foi separado e a situação da demanda
@@ -1333,6 +1341,8 @@ window.showLoadingOverlay = showLoadingOverlay;
         <div class="form-group" style="flex:2"><label>Motivo</label><select id="ajusteMotivo"><option value="">ESCOLHA...</option><option>INVENTÁRIO / CONTAGEM</option><option>PERDA</option><option>AVARIA</option><option>ERRO DE LANÇAMENTO</option></select></div>
       </div>
       <button class="btn btn-ghost" onclick="ajustarSaldo()">⚖️ AJUSTAR SALDO</button>
+      <div class="divider"></div>
+      <button class="btn btn-ghost" style="color:var(--red);border-color:var(--red)" onclick="excluirItem()">🗑 EXCLUIR ITEM DO SISTEMA</button>
     </div>
     <button class="btn btn-ghost" onclick="cancelarItem()">Cancelar</button>
   </div>
@@ -2182,6 +2192,18 @@ async function confirmarMov() {
 }
 
 // ── Cadastro / edição de item
+function excluirItem() {
+  requireAdmin(() => {
+    const cod = itemState.codigo, it = itemPorCod(cod); if (!it) return;
+    const obras = EST.demandas().filter(d => d.status !== 'encerrada' && (d.linhas || []).some(l => l.itemId === cod)).map(d => (EST.obras().find(o => o.id === d.id) || { nome: d.id }).nome);
+    if (obras.length) { showToast('⚠️ Não dá: ' + cod + ' está na obra ' + obras[0] + '. Cancele ou conclua a obra antes.'); return; }
+    const pai = EST.itens().find(i => (i.complementos || []).some(c => c.item === cod));
+    if (pai) { showToast('⚠️ Não dá: ' + cod + ' é complemento de ' + pai.codigo + '. Remova do "Sempre levar junto" antes.'); return; }
+    showConfirm('🗑', 'Excluir ' + cod + ' · ' + it.descricao + '?',
+      'O item e todo o histórico de movimentações dele serão apagados. Não dá para desfazer. Use só para item cadastrado por engano ou de teste. Saldo atual: ' + fq(it.saldo) + ' ' + it.unidade + '.',
+      async () => { try { const n = await EST.excluirItem(cod); closeModal(); showToast('🗑 ' + cod + ' excluído' + (n ? ' (com ' + n + ' movimentações)' : '')); } catch (e) { showToast('❌ Erro ao excluir: ' + e.message); } });
+  });
+}
 function abrirCadastroItem(pre) {
   pre = pre || {};
   itemState = { modo: 'novo', codigo: null, linhaIdx: pre.linhaIdx == null ? null : pre.linhaIdx };
