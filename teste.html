@@ -195,7 +195,7 @@ window.EST = {
       tx.set(doc(db, 'alm_itens', codigo), {
         codigo, categoria: cat, subcategoria: dados.subcategoria || '',
         descricao: dados.descricao, unidade: dados.unidade,
-        maximo: Number(dados.maximo) || 0, refs: dados.refs || [],
+        maximo: Number(dados.maximo) || 0, refs: dados.refs || [], nomesTS: dados.nomesTS || [],
         endereco: dados.endereco || '', minimo: Number(dados.minimo) || 0, complementos: dados.complementos || [], reservas: dados.reservas || [],
         saldo: contagem, ativo: true, minimoDefinido: true, criadoEm: agora, criadoPor: responsavel || quem(), conta: emailAtual()
       });
@@ -210,7 +210,7 @@ window.EST = {
 
   // Altera dados do item (nunca o saldo, o código ou a categoria)
   editarItem: async (codigo, campos) => {
-    const permitido = ['subcategoria','descricao','unidade','maximo','refs','endereco','minimo','minimoDefinido','complementos','reservas'];
+    const permitido = ['subcategoria','descricao','unidade','maximo','refs','endereco','minimo','minimoDefinido','complementos','reservas','nomesTS'];
     const upd = {};
     permitido.forEach(k => { if (k in campos) upd[k] = campos[k]; });
     await updateDoc(doc(db, 'alm_itens', codigo), upd);
@@ -1310,6 +1310,8 @@ window.showLoadingOverlay = showLoadingOverlay;
       <div class="form-group" style="flex:1"><label>Fabricante</label><input type="text" id="itemFab" placeholder="EX: HÄFELE"></div>
       <div class="form-group" style="flex:1"><label>Ref. do fabricante</label><input type="text" id="itemRef" placeholder="EX: MZ-580310-00"></div>
     </div>
+    <div class="form-group"><label>Nome no TopSolid <span style="font-weight:400;color:var(--muted)">(designação exata que vem no Excel · é por ele que o sistema reconhece o item na importação · mais de um: separe com | )</span></label>
+      <input type="text" id="itemNomeTS" placeholder="EX: METALLA 330 - RETA"></div>
     <div style="display:flex;gap:10px">
       <div class="form-group" style="flex:2"><label>Endereço <span style="font-weight:400;color:var(--muted)">(ou ligue depois no Mapa)</span> <span id="endPreview" style="font-family:'DM Mono';color:var(--accent2);margin-left:6px"></span></label>
         <div style="display:flex;gap:6px"><select id="endEst" onchange="endMudou('est')" style="flex:1"></select><select id="endPrat" onchange="endMudou('prat')" style="flex:1"></select><select id="endGav" onchange="endMudou('gav')" style="flex:1"></select></div>
@@ -2092,11 +2094,14 @@ const TS = (() => {
     const porCodigo = new Map(itens.map(i => [i.codigo || i.id, i]));
     const porRef = new Map();
     itens.forEach(i => (i.refs || []).forEach(r => { if (r && r.ref) porRef.set(norm(r.ref), i); }));
+    const porNome = new Map();
+    itens.forEach(i => (i.nomesTS || []).forEach(n => { if (n) porNome.set(norm(n), i); }));
     return linhas.map(l => {
       let item = null, via = null;
       if (l.codigo && porCodigo.has(l.codigo)) { item = porCodigo.get(l.codigo); via = 'código'; }
       else if (l.refFab && porRef.has(norm(l.refFab))) { item = porRef.get(norm(l.refFab)); via = 'ref. do fabricante'; }
       else if (porRef.has(norm(l.chave))) { item = porRef.get(norm(l.chave)); via = 'ref. do fabricante'; }
+      else if (porNome.has(norm(l.chave))) { item = porNome.get(norm(l.chave)); via = 'nome no TopSolid'; }
       const unidadeOk = !item || item.unidade === l.unidade || (item.unidade === 'PAR' && l.unidade === 'UN');
       const status = item && !l.suspeita && unidadeOk ? 'reconhecido' : (l.suspeita || (item && !unidadeOk) ? 'suspeito' : 'novo');
       const motivo = !unidadeOk ? `Unidade do Excel (${l.unidade}) diferente da do cadastro (${item.unidade})` : (l.suspeita || null);
@@ -2212,7 +2217,7 @@ function abrirCadastroItem(pre) {
   const set = (id, v) => { document.getElementById(id).value = v == null ? '' : v; };
   set('itemCat', pre.categoria || 'FER'); document.getElementById('itemCat').disabled = false;
   set('itemDesc', pre.descricao); set('itemUn', pre.unidade || 'UN');
-  set('itemMax', ''); set('itemFab', pre.fabricante); set('itemRef', pre.ref); preencherEndereco(''); set('itemMin', ''); set('itemContagem', '');
+  set('itemMax', ''); set('itemFab', pre.fabricante); set('itemRef', pre.ref); set('itemNomeTS', pre.nomeTS || ''); preencherEndereco(''); set('itemMin', ''); set('itemContagem', '');
   document.getElementById('itemContagemWrap').style.display = 'block';
   document.getElementById('itemAjusteWrap').style.display = 'none';
   document.getElementById('btnItemOk').textContent = 'Cadastrar e gerar código';
@@ -2230,7 +2235,7 @@ function editarItem(codigo) {
   set('itemCat', it.categoria); document.getElementById('itemCat').disabled = true;
   set('itemDesc', it.descricao); set('itemUn', it.unidade);
   set('itemMax', it.maximo || ''); const r = (it.refs || [])[0] || {};
-  set('itemFab', r.fabricante); set('itemRef', r.ref); preencherEndereco(it.endereco); set('itemMin', it.minimoDefinido ? (it.minimo || 0) : '');
+  set('itemFab', r.fabricante); set('itemRef', r.ref); set('itemNomeTS', (it.nomesTS || []).join(' | ')); preencherEndereco(it.endereco); set('itemMin', it.minimoDefinido ? (it.minimo || 0) : '');
   document.getElementById('itemContagemWrap').style.display = 'none';
   document.getElementById('itemAjusteWrap').style.display = 'block';
   document.getElementById('itemSaldoInfo').textContent = 'SALDO NO SISTEMA: ' + fq(it.saldo) + ' ' + it.unidade;
@@ -2623,6 +2628,11 @@ async function salvarItem() {
     const pai = EST.itens().find(i => (i.complementos || []).some(c => c.item === itemState.codigo));
     if (pai) { showToast('⚠️ Este item já é complemento de ' + pai.codigo + '. Complemento de complemento não é permitido.'); return; }
   }
+  dados.nomesTS = [...new Set(document.getElementById('itemNomeTS').value.split('|').map(x => x.trim().toUpperCase()).filter(Boolean))];
+  for (const n of dados.nomesTS) {
+    const dn = EST.itens().find(i => i.codigo !== itemState.codigo && (i.nomesTS || []).some(x => TS.norm(x) === TS.norm(n)));
+    if (dn) { showToast('⚠️ O nome "' + n + '" do TopSolid já está no item ' + dn.codigo); return; }
+  }
   const dupRef = dados.refs[0] && EST.itens().find(i => i.codigo !== itemState.codigo && (i.refs || []).some(r => TS.norm(r.ref) === TS.norm(dados.refs[0].ref)));
   if (dupRef) { showToast('⚠️ Essa ref. já está no item ' + dupRef.codigo); return; }
   const dupDesc = EST.itens().find(i => i.codigo !== itemState.codigo && TS.norm(i.descricao) === TS.norm(dados.descricao));
@@ -2693,7 +2703,7 @@ function catSugerida(l) {
 function cadastrarLinha(idx) {
   const l = impState.linhas[idx];
   const ref = l.refFab || (TS.pareceRef(l.chave) ? l.chave : '');
-  abrirCadastroItem({ linhaIdx: idx, categoria: catSugerida(l), descricao: ref ? '' : l.chave, unidade: l.unidade,
+  abrirCadastroItem({ linhaIdx: idx, nomeTS: l.chave, categoria: catSugerida(l), descricao: ref ? '' : l.chave, unidade: l.unidade,
     fabricante: l.fabricante || '', ref, origem: 'DO TOPSOLID: "' + l.chave + '" · ' + fq(l.qtd) + ' ' + l.unidade + (ref ? ' · ESCREVA A DESCRIÇÃO DO ITEM' : '') });
 }
 function ligarLinha(idx, sel) {
@@ -2752,7 +2762,8 @@ function renderImportacao() {
     else if (d.acao === 'solicitado') estado = `<div class="imp-meta">📨 CADASTRO PEDIDO AO ADMIN <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     else if (d.acao === 'adiado') estado = `<div class="imp-meta">⏸ PARA DEPOIS: não entra no estoque agora. Aparece na obra e na separação como <b>separar à mão</b>. <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     else if (d.acao === 'excluido') estado = `<div class="imp-meta">🚫 EXCLUÍDO: ${esc(d.motivo)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
-    else estado = `<div class="imp-meta">${d.acao === 'cadastrado' ? '🆕 CADASTRADO' : '🔗 LIGADO (SÓ NESTA OBRA)'}: ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
+    else estado = `<div class="imp-meta">${d.acao === 'cadastrado' ? '🆕 CADASTRADO' : (d.lembrar ? '🔗 LIGADO E LEMBRADO' : '🔗 LIGADO (SÓ NESTA OBRA)')}: ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>
+      ${d.acao === 'ligado' ? `<label class="imp-meta" style="display:flex;gap:8px;align-items:center;cursor:pointer;margin-top:4px"><input type="checkbox" ${d.lembrar ? 'checked' : ''} onchange="impState.linhas[${i}].decisao.lembrar=this.checked;renderImportacao()"> 📌 Lembrar: "${esc(l.chave)}" é o nome deste item no TopSolid (nas próximas obras entra sozinho)</label>` : ''}`;
     return `<div class="imp-row ${cls}"><div class="imp-top"><div class="imp-nome">${esc(l.chave)}</div><div class="imp-qtd">${fq(l.qtd)} ${esc(l.unidade)}</div></div>
       ${avisos ? `<div class="imp-meta">${avisos}</div>` : ''}${estado}</div>`;
   }).join('');
@@ -2780,7 +2791,7 @@ function montarDemanda(s, anterior) {
       return;
     }
     if (d.acao === 'auto') auto++;
-    else correcoes.push({ designacao: l.chave, acao: 'Colocar o código ' + d.item + ' neste componente' + (d.acao === 'ligado' ? ' (ligado manualmente nesta obra)' : ' (item novo)') });
+    else if (d.acao === 'ligado' && !d.lembrar) correcoes.push({ designacao: l.chave, acao: 'Colocar o código ' + d.item + ' neste componente' + (d.acao === 'ligado' ? ' (ligado manualmente nesta obra)' : ' (item novo)') });
     const it = itemPorCod(d.item);
     const k = d.item;
     if (!porItem.has(k)) porItem.set(k, { itemId: k, descricao: it ? it.descricao : '', unidade: it ? it.unidade : l.unidade, qtd: 0, designacoes: [], origem: d.acao });
@@ -2837,6 +2848,11 @@ async function confirmarImportacao() {
     try {
       const dem = montarDemanda(s, anterior);
       await EST.salvarImportacao(s.obra, dem);
+      for (const l of s.linhas.filter(x => x.decisao && x.decisao.acao === 'ligado' && x.decisao.lembrar)) {
+        const it = itemPorCod(l.decisao.item); if (!it) continue;
+        const dono = EST.itens().find(i => i.codigo !== it.codigo && (i.nomesTS || []).some(n => TS.norm(n) === TS.norm(l.chave)));
+        if (!dono && !(it.nomesTS || []).some(n => TS.norm(n) === TS.norm(l.chave))) await EST.editarItem(it.codigo, { nomesTS: [...(it.nomesTS || []), l.chave.toUpperCase()] });
+      }
       if (s.pendenteId) await EST.removerImportacaoPendente(s.pendenteId);
       impState = null; closeModal();
       showToast('✅ Demanda gravada · ' + dem.pctCorretas + '% das linhas vieram certas do TopSolid');
@@ -2956,7 +2972,7 @@ function renderAdminItens() {
     `<button class="${c === catAdm ? 'on' : ''}" onclick="setCatAdm('${c}')">${c === 'TODAS' ? 'Todas' : c === 'INC' ? '⚠️ Incompletos' : c + ' · ' + CAT_NOME[c]}<span class="n">${cnt(c)}</span></button>`).join('');
   const q = (document.getElementById('catBusca').value || '').trim().toUpperCase();
   let lista = todos.filter(i => catAdm === 'TODAS' || (catAdm === 'INC' ? incSet.has(i.codigo) : i.categoria === catAdm));
-  if (q) lista = lista.filter(i => [i.codigo, i.descricao, i.subcategoria, i.endereco, ...(i.reservas || []), ...(i.refs || []).map(r => r.ref)].join(' ').toUpperCase().includes(q));
+  if (q) lista = lista.filter(i => [i.codigo, i.descricao, i.subcategoria, i.endereco, ...(i.reservas || []), ...(i.nomesTS || []), ...(i.refs || []).map(r => r.ref)].join(' ').toUpperCase().includes(q));
   lista.sort((a, b) => (a.categoria || '').localeCompare(b.categoria || '') || (a.subcategoria || '').localeCompare(b.subcategoria || '') || (a.descricao || '').localeCompare(b.descricao || '', 'pt-BR', { numeric: true }));
   if (!lista.length) { el.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);padding:30px">' + (todos.length ? 'Nenhum item neste filtro.' : 'Catálogo vazio. Os itens entram pela importação do TopSolid ou por + Cadastrar item.') + '</div>'; return; }
   let grupo = '', rows = '';
