@@ -2826,10 +2826,10 @@ function renderImportacao() {
                 : `<button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="solicitarLinha(${i})">📨 PEDIR CADASTRO AO ADMIN</button>`}
         <select onchange="ligarLinha(${i},this)">${opcItens}</select>
         <select onchange="excluirLinha(${i},this)">${opcExc}</select>
-        <button class="btn-sm" title="Não cadastrar agora. O item vai na obra como 'separar à mão'." onclick="adiarLinha(${i})">⏸ DEIXAR PARA DEPOIS</button></div>`;
+        <button class="btn-sm" title="Não cadastrar agora. O item fica anotado na obra, fora da separação." onclick="adiarLinha(${i})">⏸ DEIXAR PARA DEPOIS</button></div>`;
     else if (d.acao === 'auto') estado = `<div class="imp-meta">✅ ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} (POR ${esc(l.via)}) <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="impState.linhas[${i}].decisao=null;renderImportacao()">REVISAR</span></div>`;
     else if (d.acao === 'solicitado') estado = `<div class="imp-meta">📨 CADASTRO PEDIDO AO ADMIN <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
-    else if (d.acao === 'adiado') estado = `<div class="imp-meta">⏸ PARA DEPOIS: não entra no estoque agora. Aparece na obra e na separação como <b>separar à mão</b>. <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
+    else if (d.acao === 'adiado') estado = `<div class="imp-meta">⏸ PARA DEPOIS: não entra no estoque nem na separação. Fica anotado só na tela da obra (o almoxarife não vê). <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     else if (d.acao === 'excluido') estado = `<div class="imp-meta">🚫 EXCLUÍDO: ${esc(d.motivo)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     else estado = `<div class="imp-meta">${d.acao === 'cadastrado' ? '🆕 CADASTRADO' : (d.lembrar ? '🔗 LIGADO E LEMBRADO' : '🔗 LIGADO (SÓ NESTA OBRA)')}: ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>
       ${d.acao === 'ligado' ? `<label class="imp-meta" style="display:flex;gap:8px;align-items:center;cursor:pointer;margin-top:4px"><input type="checkbox" ${d.lembrar ? 'checked' : ''} onchange="impState.linhas[${i}].decisao.lembrar=this.checked;renderImportacao()"> 📌 Lembrar: "${esc(l.chave)}" é o nome deste item no TopSolid (nas próximas obras entra sozinho)</label>` : ''}`;
@@ -3176,7 +3176,7 @@ function maoPendentes(d) {
   const feitos = d.maoSeparado || [];
   return (d.semCadastro || []).filter(x => !feitos.includes(x.designacao));
 }
-const temPendencia = d => pendentesDaDemanda(d).length + maoPendentes(d).length;
+const temPendencia = d => pendentesDaDemanda(d).length;   // itens 'para depois' não entram na separação
 function reservas() {
   const r = {};
   EST.demandas().forEach(d => pendentesDaDemanda(d).forEach(l => { r[l.itemId] = (r[l.itemId] || 0) + l.pendente; }));
@@ -3345,7 +3345,7 @@ function renderSeparacao() {
     `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Obra</th><th>Versão</th><th>Importada</th><th class="num">Itens a separar</th><th>Faltas no estoque</th><th>Situação</th>${pode('obraStatus') ? '<th></th>' : ''}</tr></thead><tbody>` +
     pend.map(d => { const o = EST.obras().find(x => x.id === d.id) || { nome: d.id }; const p = pendentesDaDemanda(d);
       const faltas = p.filter(l => { const it = itemPorCod(l.itemId); return l.pendente > (it ? it.saldo : 0); }).length;
-      return `<tr class="click" onclick="abrirSeparacao('${esc(d.id)}')"><td><b>${esc(o.nome)}</b></td><td>V${d.versao}</td><td>${fmtData(d.importadoEm)}</td><td class="num">${p.length + maoPendentes(d).length}</td>
+      return `<tr class="click" onclick="abrirSeparacao('${esc(d.id)}')"><td><b>${esc(o.nome)}</b></td><td>V${d.versao}</td><td>${fmtData(d.importadoEm)}</td><td class="num">${p.length}</td>
         <td>${faltas ? '<span class="tag zero">' + faltas + ' com falta</span>' : '<span class="tag ok">Tudo disponível</span>'}</td>
         <td>${d.status === 'parcial' ? '<span class="tag low">Parcial</span>' : '<span class="tag info">Aguardando</span>'}</td>${pode('obraStatus') ? '<td style="text-align:right">' + btnCancelarObra(d.id) + '</td>' : ''}</tr>`; }).join('') + '</tbody></table></div>';
 }
@@ -3377,8 +3377,8 @@ function abrirSeparacao(obraId) { sepObraAberta = { id: obraId, linhas: null }; 
 function fecharSeparacao() { sepObraAberta = null; renderSeparacao(); }
 function boxSemCadastro(d) {
   const sc = maoPendentes(d); if (!sc.length) return '';
-  return `<div class="imp-row" style="opacity:1;margin-bottom:12px;border-left:4px solid #7a5cff"><div class="imp-nome">⏸ Separar à mão (ainda sem cadastro no sistema)</div>
-    <div class="imp-meta">Esses itens não descontam do estoque. Pegue, confira e mande junto com a obra.</div>
+  return `<div class="imp-row" style="opacity:1;margin-bottom:12px;border-left:4px solid #7a5cff"><div class="imp-nome">⏸ Deixados para depois (sem cadastro · não aparecem para o almoxarife)</div>
+    <div class="imp-meta">Não entram na separação nem descontam estoque. Cadastre o item e importe a obra de novo para ele entrar na separação.</div>
     ${sc.map(x => `<div class="imp-meta" style="font-size:15px">• <b>${esc(x.designacao)}</b> · ${fq(x.qtd)} ${esc(x.unidade)}</div>`).join('')}</div>`;
 }
 function renderSeparacaoDetalhe() {
@@ -3393,7 +3393,7 @@ function renderSeparacaoDetalhe() {
     sepObraAberta.linhas = pendentesDaDemanda(d).map(l => { const it = itemPorCod(l.itemId) || {};
       return { itemId: l.itemId, descricao: it.descricao || l.descricao, complementoDe: l.complementoDe || [], reservas: it.reservas || [], unidade: it.unidade || l.unidade, endereco: it.endereco || '', pendente: l.pendente, qtd: Math.min(l.pendente, Math.max(0, it.saldo || 0)), ok: false, menos: false }; })
       .sort((a, b) => (a.endereco || 'ZZZ').localeCompare(b.endereco || 'ZZZ') || a.itemId.localeCompare(b.itemId));
-    sepObraAberta.mao = maoPendentes(d).map(x => ({ ...x, ok: false }));
+    sepObraAberta.mao = [];   // itens 'deixar para depois' não aparecem na separação (ficam só na tela da obra, para o admin)
   }
   const L = sepObraAberta.linhas, M = sepObraAberta.mao || [];
   const total = L.length + M.length;
@@ -3468,7 +3468,7 @@ async function finalizarSeparacao() {
     }
     maoOk.forEach(x => registro.push({ itemId: null, descricao: x.designacao + ' (À MÃO)', qtd: x.qtd, unidade: x.unidade, endereco: '' }));
     const maoSeparado = [...new Set([...(d.maoSeparado || []), ...maoOk.map(x => x.designacao)])];
-    const completo = d.linhas.every(l => (separado[l.itemId] || 0) >= l.qtd) && (d.semCadastro || []).every(x => maoSeparado.includes(x.designacao));
+    const completo = d.linhas.every(l => (separado[l.itemId] || 0) >= l.qtd);
     const agora = new Date().toISOString();
     const separacoes = [...(d.separacoes || []), { em: agora, por: resp, versao: d.versao, completo, itens: registro }];
     await EST.atualizarDemanda(d.id, { separado, separacoes, maoSeparado, status: completo ? 'separada' : 'parcial', ultimaSeparacao: { em: agora, por: resp, itens: feitos } });
