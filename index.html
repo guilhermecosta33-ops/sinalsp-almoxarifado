@@ -215,7 +215,24 @@ window.EST = {
     const permitido = ['subcategoria','descricao','unidade','maximo','refs','endereco','minimo','minimoDefinido','complementos','reservas','nomesTS','avisoSep'];
     const upd = {};
     permitido.forEach(k => { if (k in campos) upd[k] = campos[k]; });
+    // Mudou o lugar de um item que já tinha lugar? Cria a tarefa para o almoxarife mudar a caixa e confirmar
+    const atual = EST.itens().find(i => i.codigo === codigo);
+    if (atual && ('endereco' in campos || 'reservas' in campos)) {
+      const ord = r => [...(r || [])].sort().join(',');
+      const ant = { endereco: atual.endereco || '', reservas: atual.reservas || [] };
+      const novo = { endereco: 'endereco' in campos ? (campos.endereco || '') : ant.endereco, reservas: 'reservas' in campos ? (campos.reservas || []) : ant.reservas };
+      if (ant.endereco !== novo.endereco || ord(ant.reservas) !== ord(novo.reservas)) {
+        const origem = atual.mudancaPendente ? atual.mudancaPendente.de : ant;
+        const tinhaLugar = enderecoValido(origem.endereco) || (origem.reservas || []).length;
+        const voltou = origem.endereco === novo.endereco && ord(origem.reservas) === ord(novo.reservas);
+        upd.mudancaPendente = (!tinhaLugar || voltou) ? null : { de: origem, para: novo, em: new Date().toISOString(), por: window.currentUserNome() };
+      }
+    }
     await updateDoc(doc(db, 'alm_itens', codigo), upd);
+  },
+  confirmarMudanca: async (codigo) => {
+    const it = EST.itens().find(i => i.codigo === codigo); if (!it || !it.mudancaPendente) return;
+    await updateDoc(doc(db, 'alm_itens', codigo), { mudancaPendente: null, ultimaMudanca: { ...it.mudancaPendente, feitaEm: new Date().toISOString(), feitaPor: window.currentUserNome() } });
   },
 
   // Entrada / saída / ajuste: o saldo só muda por aqui, dentro de uma transação
@@ -1304,6 +1321,17 @@ window.showLoadingOverlay = showLoadingOverlay;
 
 <!-- MODAL: CONFIRMAÇÃO -->
 <!-- MODAL: MOVIMENTAÇÃO DE ESTOQUE -->
+<div class="overlay" id="encOverlay">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-handle"></div>
+    <div class="modal-title" id="encTitulo"></div>
+    <div class="modal-info" id="encInfo"></div>
+    <div id="encForm"></div>
+    <button class="btn btn-primary" id="btnEncOk" onclick="encSalvar()">Salvar</button>
+    <button class="btn btn-ghost" style="margin-top:8px" onclick="closeModal()">Cancelar</button>
+  </div>
+</div>
+
 <div class="overlay" id="sepHistOverlay">
   <div class="modal" style="max-width:640px">
     <div class="modal-handle"></div>
@@ -2787,7 +2815,7 @@ async function importarTopSolid(input) {
     const r = TS.parse(rows);
     const cl = TS.classificar(r.linhas, EST.itens());
     impState = { arquivo: f.name, obra: r.obra, totalExcel: r.totalLinhasExcel,
-      linhas: cl.map(l => ({ ...l, decisao: l.tipoPeca === 'FITA DE BORDA' ? { acao: 'fita' } : (l.status === 'reconhecido' ? { acao: 'auto', item: l.item } : null) })) };
+      linhas: cl.map(l => ({ ...l, decisao: l.tipoPeca === 'FITA DE BORDA' ? { acao: 'fita' } : /ENCOMENDA/.test(l.tipoPeca || '') ? { acao: 'encomenda' } : (l.status === 'reconhecido' ? { acao: 'auto', item: l.item } : null) })) };
     renderImportacao();
     document.getElementById('importOverlay').classList.add('open');
   } catch (e) { console.error(e); showToast('❌ ' + (e.message || 'Não consegui ler o arquivo')); }
@@ -2815,6 +2843,7 @@ function excluirLinha(idx, sel) {
   impState.linhas[idx].decisao = { acao: 'excluido', motivo: sel.value };
   renderImportacao();
 }
+function encomendaLinha(idx) { impState.linhas[idx].decisao = { acao: 'encomenda' }; renderImportacao(); }
 function adiarLinha(idx) { impState.linhas[idx].decisao = { acao: 'adiado' }; renderImportacao(); }
 function solicitarLinha(idx) { impState.linhas[idx].decisao = { acao: 'solicitado', por: window.currentUserNome() }; renderImportacao(); }
 function desfazerLinha(idx) {
@@ -2828,8 +2857,8 @@ function renderImportacao() {
   const admin = pode('cadastrar');
   // Para o admin, "cadastro solicitado" ainda é pendência; para o projetista, já está resolvido
   const pendente = l => !l.decisao || (admin && l.decisao.acao === 'solicitado');
-  const cont = { auto: 0, pend: 0, cad: 0, lig: 0, exc: 0, sol: 0, adi: 0 };
-  L.forEach(l => { const a = l.decisao && l.decisao.acao; if (a === 'fita') return; if (pendente(l)) cont.pend++; else if (a === 'auto') cont.auto++; else if (a === 'cadastrado') cont.cad++; else if (a === 'ligado') cont.lig++; else if (a === 'solicitado') cont.sol++; else if (a === 'adiado') cont.adi++; else cont.exc++; });
+  const cont = { auto: 0, pend: 0, cad: 0, lig: 0, exc: 0, sol: 0, adi: 0, enc: 0 };
+  L.forEach(l => { const a = l.decisao && l.decisao.acao; if (a === 'fita') return; if (pendente(l)) cont.pend++; else if (a === 'auto') cont.auto++; else if (a === 'cadastrado') cont.cad++; else if (a === 'ligado') cont.lig++; else if (a === 'solicitado') cont.sol++; else if (a === 'adiado') cont.adi++; else if (a === 'encomenda') cont.enc++; else cont.exc++; });
   const anterior = EST.demandas().find(d => d.id === s.obra.id);
   document.getElementById('impObra').innerHTML = '🏗 <b>' + esc(s.obra.nome) + '</b> · VERSÃO ' + s.obra.versao + ' · ' + esc(s.arquivo) +
     '<br>' + s.totalExcel + ' LINHAS NO EXCEL → ' + L.length + ' ITENS DEPOIS DE LIMPAR E SOMAR' +
@@ -2837,7 +2866,7 @@ function renderImportacao() {
       (Object.values(anterior.separado || {}).some(v => v > 0) ? '<br>✅ O QUE JÁ FOI SEPARADO DA V' + anterior.versao + ' É MANTIDO E DESCONTADO DA NOVA DEMANDA' : '') : '');
   document.getElementById('impResumo').innerHTML =
     `<span class="imp-pill" style="color:#f0a500">⏳ ${cont.pend} A REVISAR</span><span class="imp-pill" style="color:var(--green)">✅ ${cont.auto} RECONHECIDOS</span>` +
-    `<span class="imp-pill">🆕 ${cont.cad} CADASTRADOS</span>${admin ? '' : `<span class="imp-pill">📨 ${cont.sol} PEDIDOS AO ADMIN</span>`}<span class="imp-pill">🔗 ${cont.lig} LIGADOS</span>${cont.adi ? `<span class="imp-pill" style="color:#7a5cff">⏸ ${cont.adi} PARA DEPOIS</span>` : ''}<span class="imp-pill" style="color:var(--red)">🚫 ${cont.exc} EXCLUÍDOS</span>` +
+    `<span class="imp-pill">🆕 ${cont.cad} CADASTRADOS</span>${admin ? '' : `<span class="imp-pill">📨 ${cont.sol} PEDIDOS AO ADMIN</span>`}<span class="imp-pill">🔗 ${cont.lig} LIGADOS</span>${cont.adi ? `<span class="imp-pill" style="color:#7a5cff">⏸ ${cont.adi} PARA DEPOIS</span>` : ''}${cont.enc ? `<span class="imp-pill" style="color:#b35c00">🏭 ${cont.enc} SOB ENCOMENDA</span>` : ''}<span class="imp-pill" style="color:var(--red)">🚫 ${cont.exc} EXCLUÍDOS</span>` +
     (s.pendenteId ? `<div style="width:100%;font-size:12px;color:var(--muted);margin-top:4px">📨 Enviado por <b>${esc(s.enviadoPor || '')}</b> em ${fmtData(s.enviadoEm)} para aprovação</div>` : '');
   const opcItens = '<option value="">🔗 LIGAR A ITEM EXISTENTE...</option>' + EST.itens().filter(i => i.ativo !== false)
     .sort((a, b) => a.codigo.localeCompare(b.codigo)).map(i => `<option value="${esc(i.codigo)}">${esc(i.codigo)} · ${esc(i.descricao)} (${esc(i.unidade)})</option>`).join('');
@@ -2857,9 +2886,11 @@ function renderImportacao() {
                 : `<button class="btn-sm" style="border-color:var(--accent2);color:var(--text)" onclick="solicitarLinha(${i})">📨 PEDIR CADASTRO AO ADMIN</button>`}
         <select onchange="ligarLinha(${i},this)">${opcItens}</select>
         <select onchange="excluirLinha(${i},this)">${opcExc}</select>
-        <button class="btn-sm" title="Não cadastrar agora. O item fica anotado na obra, fora da separação." onclick="adiarLinha(${i})">⏸ DEIXAR PARA DEPOIS</button></div>`;
+        <button class="btn-sm" title="Não cadastrar agora. O item fica anotado na obra, fora da separação." onclick="adiarLinha(${i})">⏸ DEIXAR PARA DEPOIS</button>
+        <button class="btn-sm" title="Fabricado fora sob medida para esta obra (ex.: porta de alumínio, puxador usinado)" onclick="encomendaLinha(${i})">🏭 SOB ENCOMENDA</button></div>`;
     else if (d.acao === 'auto') estado = `<div class="imp-meta">✅ ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} (POR ${esc(l.via)}) <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="impState.linhas[${i}].decisao=null;renderImportacao()">REVISAR</span></div>`;
     else if (d.acao === 'solicitado') estado = `<div class="imp-meta">📨 CADASTRO PEDIDO AO ADMIN <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
+    else if (d.acao === 'encomenda') estado = `<div class="imp-meta">🏭 SOB ENCOMENDA: vai para "Encomendas da obra" (pedido, prazo e recebimento). Não entra no estoque nem na separação. <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     else if (d.acao === 'adiado') estado = `<div class="imp-meta">⏸ PARA DEPOIS: não entra no estoque nem na separação. Fica anotado só na tela da obra (o almoxarife não vê). <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     else if (d.acao === 'excluido') estado = `<div class="imp-meta">🚫 EXCLUÍDO: ${esc(d.motivo)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>`;
     else estado = `<div class="imp-meta">${d.acao === 'cadastrado' ? '🆕 CADASTRADO' : (d.lembrar ? '🔗 LIGADO E LEMBRADO' : '🔗 LIGADO (SÓ NESTA OBRA)')}: ${esc(it ? it.codigo + ' · ' + it.descricao : d.item)} <span class="btn-sm" style="padding:2px 8px;cursor:pointer" onclick="desfazerLinha(${i})">↺ DESFAZER</span></div>
@@ -2880,10 +2911,16 @@ function cancelarImportacao() {
   else sair();
 }
 function montarDemanda(s, anterior) {
-  const porItem = new Map(), excluidas = [], correcoes = [], semCadastro = [], fitas = [];
+  const porItem = new Map(), excluidas = [], correcoes = [], semCadastro = [], fitas = [], encomendas = [];
   let auto = 0;
   s.linhas.forEach(l => {
     const d = l.decisao;
+    if (d.acao === 'encomenda') {
+      const ant = ((anterior && anterior.encomendas) || []).find(e => e.designacao === l.chave);
+      encomendas.push({ ...(ant || { status: 'apedir' }), designacao: l.chave, qtd: l.qtd, unidade: l.unidade, mudouQtd: ant && ant.qtd !== l.qtd ? ant.qtd : null });
+      if (!/ENCOMENDA/.test(l.tipoPeca || '')) correcoes.push({ designacao: l.chave, acao: 'Colocar TIPO_DE_PEÇA = SOB ENCOMENDA neste componente (marcado à mão nesta obra)' });
+      return;
+    }
     if (d.acao === 'fita') { fitas.push({ designacao: l.chave, qtd: l.qtd, unidade: l.unidade }); return; }
     if (d.acao === 'adiado') { semCadastro.push({ designacao: l.chave, qtd: l.qtd, unidade: l.unidade }); return; }
     if (d.acao === 'excluido') {
@@ -2910,7 +2947,7 @@ function montarDemanda(s, anterior) {
       x.complementoDe = [...(x.complementoDe || []), pai.itemId];
     });
   });
-  const total = s.linhas.filter(l => !(l.decisao && l.decisao.acao === 'fita')).length;
+  const total = s.linhas.filter(l => !(l.decisao && ['fita', 'encomenda'].includes(l.decisao.acao))).length;
   const novas = [...porItem.values()];
   // Versão nova: mantém o que já foi separado e registra o que mudou
   const separado = {}, mudancas = [], excessos = [];
@@ -2927,7 +2964,7 @@ function montarDemanda(s, anterior) {
   }
   const completo = novas.length > 0 && novas.every(l => (separado[l.itemId] || 0) >= l.qtd);
   const algum = Object.values(separado).some(v => v > 0);
-  return { versao: s.obra.versao, arquivo: s.arquivo, linhas: novas, excluidas, correcoes, semCadastro, fitas,
+  return { versao: s.obra.versao, arquivo: s.arquivo, linhas: novas, excluidas, correcoes, semCadastro, fitas, encomendas,
     totalLinhas: total, linhasCorretas: auto, pctCorretas: total ? Math.round(auto / total * 100) : 0,
     separado, status: completo ? 'separada' : (algum ? 'parcial' : 'aguardando'), situacao: 'ativa',
     versaoAnterior: anterior ? anterior.versao : null, mudancas, excessos,
@@ -2994,6 +3031,8 @@ function abrirDemanda(obraId) {
   if (exc.length) html += `<div class="imp-row exc" style="opacity:1;margin-bottom:10px"><div class="imp-nome">⚠️ Separado a mais na versão anterior</div>
     <div class="imp-meta">A versão nova precisa de menos do que já saiu. Esse material deve voltar ao estoque: dê uma <b>entrada</b> com a observação "sobra ${esc(o.nome)}".</div>
     ${exc.map(x => `<div class="imp-meta">• <b>${esc(x.itemId)}</b> ${esc(x.descricao)}: separado ${fq(x.separado)}, precisa ${fq(x.necessario)} → <b>volta ${fq(x.sobra)} ${esc(x.unidade)}</b></div>`).join('')}</div>`;
+  if ((d.encomendas || []).length) html += `<div class="imp-row" style="opacity:1;margin-bottom:12px;border-left:4px solid #e0a040"><div class="imp-nome">🏭 Encomendas da obra (fabricadas fora · não entram no estoque)</div>${
+    d.encomendas.map((e, k) => encLinha({ ...e, obraId: d.id, k }, false)).join('')}</div>`;
   html += boxSemCadastro(d);
   if ((d.fitas || []).length) html += `<div class="imp-row" style="opacity:1;margin-bottom:12px;border-left:4px solid #8a72e0"><div class="imp-nome">🎞 Fitas de borda desta obra (fora da separação do almoxarifado)</div>${
     d.fitas.map(f => `<div class="imp-meta" style="font-size:14px">• ${esc(f.designacao)} · <b>${fq(f.qtd)} ${esc(f.unidade)}</b></div>`).join('')}</div>`;
@@ -3224,6 +3263,95 @@ function listaCompras() {
     return { ...i, reservado, pedidoQtd: pedido, proj, sugerido, precisa };
   }).filter(i => i.precisa && i.sugerido > 0).sort((a, b) => a.proj - b.proj);
 }
+// ── Mudanças de lugar: o admin mudou o endereço; o almoxarife muda a caixa e confirma
+const mudancasPendentes = () => EST.itens().filter(i => i.ativo !== false && i.mudancaPendente).sort((a, b) => (a.mudancaPendente.em || '').localeCompare(b.mudancaPendente.em || ''));
+function htmlLugar(l) { return (l.endereco ? etq(l.endereco, 'm') : '<b>sem posição de uso</b>') + ((l.reservas || []).length ? `<div style="font-size:13px;font-weight:700;margin-top:4px">📦 reserva: ${l.reservas.map(r => etq(r, 'p')).join(' ')}</div>` : ''); }
+function htmlMudancas(grande) {
+  const L = mudancasPendentes(); if (!L.length) return '';
+  const podeConf = pode('movimentar');
+  return `<div class="card" style="margin-bottom:18px;border:3px solid #ff8a00;background:#fff7ec"><div style="font-size:${grande ? 22 : 16}px;font-weight:900;color:#b35c00;margin-bottom:6px">📦 MUDAR DE LUGAR (${L.length})${podeConf ? '' : ' · aguardando o almoxarife'}</div>
+    ${grande ? '<div style="font-size:15px;font-weight:700;margin-bottom:8px">O endereço destes itens mudou no sistema. Mude as caixas na prateleira e confirme.</div>' : ''}
+    ${L.map(i => { const m = i.mudancaPendente; return `<div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:12px 0;border-top:1px solid #f1c98f">
+      <div style="flex:1;min-width:200px;font-size:${grande ? 19 : 15}px;font-weight:800">${esc(i.descricao)}<div style="font-size:12px;font-weight:600;color:var(--muted)">${esc(i.codigo)} · mudado por ${esc(m.por || '—')} em ${fmtData(m.em)}</div></div>
+      <div style="text-align:center"><div style="font-size:11px;font-weight:900;color:var(--muted)">TIRAR DE</div>${htmlLugar(m.de)}</div>
+      <div style="font-size:28px;font-weight:900">➜</div>
+      <div style="text-align:center"><div style="font-size:11px;font-weight:900;color:var(--muted)">COLOCAR EM</div>${htmlLugar(m.para)}</div>
+      ${podeConf ? `<button class="btn btn-success" style="width:auto;padding:14px 20px;font-size:17px" onclick="confirmarMudanca('${esc(i.codigo)}')">✓ JÁ MUDEI</button>` : ''}</div>`; }).join('')}</div>`;
+}
+function confirmarMudanca(cod) {
+  const it = itemPorCod(cod); if (!it || !it.mudancaPendente) return; const p = it.mudancaPendente.para;
+  showConfirm('📦', 'Já mudou ' + it.descricao + '?', 'Confirme que a caixa já está em ' + (p.endereco || '—') + ((p.reservas || []).length ? ' (reserva: ' + p.reservas.join(', ') + ')' : '') + ' e que a etiqueta bate.',
+    async () => { try { await EST.confirmarMudanca(cod); showToast('✅ Mudança confirmada'); } catch (e) { showToast('❌ Erro: ' + (e.code === 'permission-denied' ? 'sem permissão' : e.message)); } });
+}
+// ── Encomendas: itens fabricados fora sob medida para a obra (pedir → em fabricação → recebido → entregue)
+const ENC_ST = { apedir: ['A PEDIR', '#d6453b'], pedido: ['EM FABRICAÇÃO', '#b36b00'], recebido: ['RECEBIDO', '#1a8a4a'], entregue: ['ENTREGUE', '#666'] };
+const hojeISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const fmtDia = iso => iso ? iso.split('-').reverse().join('/') : '';
+const encAtrasada = e => e.status === 'pedido' && e.previsao && e.previsao < hojeISO();
+function todasEncomendas() {
+  const L = [];
+  EST.demandas().forEach(d => { if (d.situacao === 'cancelada') return; const o = EST.obras().find(x => x.id === d.id) || { nome: d.id };
+    (d.encomendas || []).forEach((e, k) => L.push({ ...e, obraId: d.id, obra: o.nome, k })); });
+  return L;
+}
+function encChip(e) { const [t, c] = ENC_ST[e.status] || ['?', '#666']; const at = encAtrasada(e);
+  return `<span style="display:inline-block;font-size:11px;font-weight:900;color:#fff;background:${at ? '#d6453b' : c};border-radius:999px;padding:3px 10px;white-space:nowrap">${at ? '⏰ ATRASADA' : t}</span>`; }
+function encLinha(e, comObra) {
+  const det = e.status === 'apedir' ? 'Ainda não pedido' : e.status === 'pedido' ? `${esc(e.fornecedor || '—')} · pedido ${fmtDia(e.pedidoEm)} · previsão <b>${fmtDia(e.previsao) || '—'}</b>`
+    : e.status === 'recebido' ? `Chegou ${fmtDia(e.recebidoEm)} · NF ${esc(e.nf || '—')} · está na <b>${esc(e.local || '—')}</b>` : `Saiu ${fmtDia(e.entregueEm)}`;
+  const prox = { apedir: ['📝 Marcar pedido', 'pedir'], pedido: ['📥 Chegou', 'receber'], recebido: ['🚚 Saiu para a obra', 'entregar'] }[e.status];
+  return `<div class="mv-res"><div class="d"><b>${esc(e.designacao)}</b> · ${fq(e.qtd)} ${esc(e.unidade)} ${encChip(e)}${e.mudouQtd != null ? ` <span style="color:var(--red);font-weight:800;font-size:12px">⚠️ quantidade mudou (era ${fq(e.mudouQtd)})</span>` : ''}
+    <small>${comObra ? '🏗 ' + esc(e.obra) + ' · ' : ''}${det}</small></div>
+    ${prox ? `<button class="btn-sm" onclick="event.stopPropagation();encAbrir('${esc(e.obraId)}',${e.k},'${prox[1]}')">${prox[0]}</button>` : ''}
+    ${e.status !== 'apedir' ? `<button class="btn-sm" title="Voltar um passo" onclick="event.stopPropagation();encVoltar('${esc(e.obraId)}',${e.k})">↺</button>` : ''}</div>`;
+}
+function htmlEncomendasPainel() {
+  const L = todasEncomendas().filter(e => e.status !== 'entregue'); if (!L.length) return '';
+  const ord = e => encAtrasada(e) ? 0 : e.status === 'apedir' ? 1 : e.status === 'pedido' ? 2 : 3;
+  const at = L.filter(encAtrasada).length, ap = L.filter(e => e.status === 'apedir').length;
+  return `<div class="card" style="margin-bottom:18px;border:2px solid ${at ? 'var(--red)' : '#e0a040'}"><div style="font-size:16px;font-weight:900;margin-bottom:6px">🏭 ENCOMENDAS (${L.length})${ap ? ' · ' + ap + ' a pedir' : ''}${at ? ' · <span style="color:var(--red)">' + at + ' atrasada' + (at > 1 ? 's' : '') + '</span>' : ''}</div>
+    ${L.sort((a, b) => ord(a) - ord(b) || (a.previsao || '').localeCompare(b.previsao || '')).map(e => encLinha(e, true)).join('')}</div>`;
+}
+let encSel = null;
+function encAbrir(obraId, k, acao) {
+  requireAdmin(() => {
+    const d = EST.demandas().find(x => x.id === obraId); if (!d) return; const e = d.encomendas[k]; const o = EST.obras().find(x => x.id === obraId) || { nome: obraId };
+    encSel = { obraId, k, acao };
+    document.getElementById('encTitulo').textContent = { pedir: '📝 Marcar pedido', receber: '📥 Encomenda chegou', entregar: '🚚 Saiu para a obra' }[acao];
+    document.getElementById('encInfo').textContent = e.designacao + ' · ' + fq(e.qtd) + ' ' + e.unidade + ' · ' + o.nome;
+    const fornecedores = [...new Set(todasEncomendas().map(x => x.fornecedor).filter(Boolean))];
+    document.getElementById('encForm').innerHTML = acao === 'pedir'
+      ? `<div class="form-group"><label>Fornecedor *</label><input type="text" id="encForn" list="dlForn" value="${esc(e.fornecedor || '')}" placeholder="EX: SERRALHERIA X"><datalist id="dlForn">${fornecedores.map(f => `<option value="${esc(f)}">`).join('')}</datalist></div>
+         <div style="display:flex;gap:8px"><div class="form-group" style="flex:1"><label>Data do pedido</label><input type="date" id="encPedEm" value="${e.pedidoEm || hojeISO()}"></div>
+         <div class="form-group" style="flex:1"><label>Previsão de entrega *</label><input type="date" id="encPrev" value="${e.previsao || ''}"></div></div>`
+      : acao === 'receber'
+      ? `<div class="form-group"><label>Nº da nota fiscal *</label><input type="text" id="encNF" placeholder="NÚMERO DA NF"></div>
+         <div class="form-group"><label>Onde ficou guardado *</label><select id="encLocal"><option value="">ESCOLHA...</option><option>RECEPÇÃO</option><option>EXPEDIÇÃO</option></select></div>
+         <label style="display:flex;gap:8px;align-items:center;font-size:14px;font-weight:700;margin-bottom:12px;cursor:pointer"><input type="checkbox" id="encConf" style="width:auto"> Conferi a quantidade e as medidas com o pedido</label>
+         <div class="imp-meta" style="margin-bottom:12px">🏷 Identifique a peça com o nome da obra: <b>${esc(o.nome)}</b></div>`
+      : `<div class="imp-meta" style="margin-bottom:12px">Confirme que esta encomenda saiu junto com o pedido da obra.</div>`;
+    document.getElementById('encOverlay').classList.add('open');
+  });
+}
+async function encSalvar() {
+  const { obraId, k, acao } = encSel || {}; const d = EST.demandas().find(x => x.id === obraId); if (!d) return;
+  const L = d.encomendas.map(x => ({ ...x })), e = L[k], v = id => (document.getElementById(id) || {}).value || '';
+  if (acao === 'pedir') {
+    if (!v('encForn').trim() || !v('encPrev')) { showToast('⚠️ Informe o fornecedor e a previsão de entrega'); return; }
+    Object.assign(e, { status: 'pedido', fornecedor: v('encForn').trim().toUpperCase(), pedidoEm: v('encPedEm') || hojeISO(), previsao: v('encPrev'), mudouQtd: null });
+  } else if (acao === 'receber') {
+    if (!v('encNF').trim() || !v('encLocal')) { showToast('⚠️ Informe a NF e onde ficou guardado'); return; }
+    if (!document.getElementById('encConf').checked) { showToast('⚠️ Confira quantidade e medidas antes de dar como recebido'); return; }
+    Object.assign(e, { status: 'recebido', recebidoEm: hojeISO(), nf: v('encNF').trim().toUpperCase(), local: v('encLocal'), recebidoPor: window.currentUserNome() });
+  } else Object.assign(e, { status: 'entregue', entregueEm: hojeISO() });
+  try { await EST.atualizarDemanda(obraId, { encomendas: L }); closeModal(); showToast('✅ Encomenda atualizada'); } catch (er) { showToast('❌ Erro: ' + er.message); }
+}
+function encVoltar(obraId, k) {
+  requireAdmin(() => { const d = EST.demandas().find(x => x.id === obraId); if (!d) return;
+    const L = d.encomendas.map(x => ({ ...x })), e = L[k], volta = { pedido: 'apedir', recebido: 'pedido', entregue: 'recebido' }[e.status]; if (!volta) return;
+    showConfirm('↺', 'Voltar para ' + ENC_ST[volta][0] + '?', e.designacao, async () => { e.status = volta; await EST.atualizarDemanda(obraId, { encomendas: L }); showToast('Encomenda voltou para ' + ENC_ST[volta][0]); });
+  });
+}
 // ── Faltas para obras: material reservado para obras maior que o saldo
 function faltasObras() {
   const r = reservas(), obrasPor = {};
@@ -3244,12 +3372,22 @@ function htmlFaltas(grande) {
     ${F.map(linha).join('')}
     <div class="fa-rod">${pode('compras') ? '<button class="btn-sm" onclick="nav(\'compras\')">🛒 Ir para Compras</button> <button class="btn-sm" onclick="whatsFaltas()">💬 Avisar no WhatsApp</button>' : 'O responsável pelas compras já está vendo este aviso. Se o material chegar, dê entrada pelo botão RECEBER MATERIAL.'}</div></div>`;
 }
+// WhatsApp: copia o texto (garantia) e abre o WhatsApp Web no computador / o app no celular
+async function enviarWhatsApp(txt) {
+  let copiou = false;
+  try { await navigator.clipboard.writeText(txt); copiou = true; }
+  catch (e) { try { const t = document.createElement('textarea'); t.value = txt; document.body.appendChild(t); t.select(); copiou = document.execCommand('copy'); t.remove(); } catch (e2) {} }
+  const celular = /Android|iPhone|iPad/i.test(navigator.userAgent);
+  const url = (celular ? 'https://wa.me/?text=' : 'https://web.whatsapp.com/send?text=') + encodeURIComponent(txt);
+  const w = window.open(url, '_blank');
+  showToast(copiou ? '📋 Lista copiada! Abra o grupo no WhatsApp e cole (Ctrl+V)' + (w ? '' : ' · o navegador bloqueou a janela') : (w ? '💬 Abrindo o WhatsApp...' : '⚠️ O navegador bloqueou a janela. Use 📋 Copiar lista.'));
+}
 function whatsFaltas() {
   const F = faltasObras(); if (!F.length) { showToast('✅ Sem faltas'); return; }
   const txt = '*🚨 FALTA MATERIAL PARA OBRAS — ALMOXARIFADO SINAL SP*\n' + new Date().toLocaleDateString('pt-BR') + '\n\n' +
     F.map(f => '▪️ *' + f.descricao + '*: faltam *' + fq(f.falta) + ' ' + f.unidade + '* (tem ' + fq(f.saldo) + ')\n     Obras: ' + f.obras.map(o => o.obra).join(', ') + (f.pedidoQtd ? '\n     Pedido: ' + fq(f.pedidoQtd) + ' ' + f.unidade : '\n     ❗ Sem pedido de compra')).join('\n') +
     '\n\n_Enviado por ' + window.currentUserNome() + '_';
-  window.open('https://wa.me/?text=' + encodeURIComponent(txt), '_blank');
+  enviarWhatsApp(txt);
 }
 function pedidosAbertos() { return EST.itens().filter(i => i.pedido && i.pedido.qtd > 0).sort((a, b) => (a.pedido.em || '').localeCompare(b.pedido.em || '')); }
 function cadastrosIncompletos() { return EST.itens().filter(i => i.ativo !== false && (!enderecoValido(i.endereco) || !i.minimoDefinido || !subcatValida(i))); }
@@ -3329,13 +3467,13 @@ function renderInicio() {
   document.getElementById('iniTools').textContent = fora ? ' · ' + fora + ' fora' : '';
   document.getElementById('iniFeitas').innerHTML = htmlSeparadas(5, true);
   document.getElementById('iniAvulsas').innerHTML = htmlAvulsas(8, true);
-  document.getElementById('iniFaltas').innerHTML = htmlFaltas(true);
+  document.getElementById('iniFaltas').innerHTML = htmlMudancas(true) + htmlFaltas(true);
   document.getElementById('iniSep').innerHTML = !seps.length ? '<div class="ini-it" style="font-size:19px;color:var(--muted)">✅ Nada para separar agora.</div>' : seps.map(d => {
     const o = EST.obras().find(x => x.id === d.id) || { nome: d.id }; const n = temPendencia(d);
     return `<div class="ini-sep" onclick="nav('separacao');abrirSeparacao('${esc(d.id)}')"><div class="n">${esc(o.nome)}<small>${n} ${n === 1 ? 'item' : 'itens'} para separar${d.status === 'parcial' ? ' · já começou' : ''}</small></div><div class="go">SEPARAR ›</div></div>`; }).join('');
 }
 function renderPainel() {
-  const pf = document.getElementById('pnFaltas'); if (pf) pf.innerHTML = htmlFaltas(false);
+  const pf = document.getElementById('pnFaltas'); if (pf) pf.innerHTML = htmlFaltas(false) + htmlMudancas(false) + htmlEncomendasPainel();
   const el = document.getElementById('kpis'); if (!el) return;
   const itens = EST.itens().filter(i => i.ativo !== false);
   const comp = listaCompras();
@@ -3450,6 +3588,7 @@ function renderSeparacaoDetalhe() {
       <div class="sc-end">${l.endereco ? etq(l.endereco, 'g') : '<span style="font-size:18px">sem endereço</span>'}${(l.reservas || []).length ? `<small>📦 ${esc(txtReserva(l.reservas))}</small>` : ''}</div>
       <div class="sc-desc">${esc(l.descricao)}
         ${l.aviso ? `<div class="sc-aviso">⚠️ ${esc(l.aviso)}</div>` : ''}
+        ${(itemPorCod(l.itemId) || {}).mudancaPendente ? `<small class="sc-falta" style="color:#b35c00">📦 Mudança de lugar pendente: pode ainda estar em ${esc(itemPorCod(l.itemId).mudancaPendente.de.endereco || '—')}</small>` : ''}
         ${(l.complementoDe || []).length ? `<small>🔗 vai junto com ${l.complementoDe.map(c => esc(nomeItem(c))).join(', ')}</small>` : ''}
         ${falta ? `<small class="sc-falta">⚠️ Pedido ${fq(l.pendente)} ${esc(l.unidade)}, mas só tem ${fq(it.saldo)} no estoque</small>` : ''}
         ${l.qtd < l.pendente && !falta ? `<small class="sc-falta">✂️ Separando menos: ${fq(l.pendente - l.qtd)} ${esc(l.unidade)} ficam pendentes</small>` : ''}</div>
@@ -3629,7 +3768,7 @@ function whatsCompras() {
     l.map(i => { const r = (i.refs || [])[0];
       return '▪️ *' + fq(i.sugerido) + ' ' + i.unidade + '* — ' + i.descricao + (r ? '\n     Ref: ' + (r.fabricante ? r.fabricante + ' ' : '') + r.ref : '') + '  _[' + i.codigo + ']_'; }).join('\n') +
     '\n\n_Enviado por ' + window.currentUserNome() + '_';
-  window.open('https://wa.me/?text=' + encodeURIComponent(txt), '_blank');
+  enviarWhatsApp(txt);
 }
 function copiarCompras() { navigator.clipboard.writeText(textoCompras()).then(() => showToast('📋 Lista copiada'), () => showToast('❌ Não consegui copiar')); }
 function exportComprasCSV() {
