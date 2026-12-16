@@ -172,6 +172,8 @@ const itensCol    = collection(db, 'alm_itens');
 const movsCol     = collection(db, 'alm_movs');
 const obrasCol    = collection(db, 'alm_obras');
 const demandasCol = collection(db, 'alm_demandas');
+const contagensCol = collection(db, 'alm_contagens');
+window._contagens = [];
 window._itens = []; window._movs = []; window._obras = []; window._demandas = []; window._importacoes = []; window._usuarios = [];
 
 const quem = () => window.currentUserNome();
@@ -181,6 +183,24 @@ window.EST = {
   movs:     () => window._movs,
   obras:    () => window._obras,
   demandas: () => window._demandas,
+  contagens: () => window._contagens,
+  // Contagem às cegas: o almoxarife registra o que contou; o admin aprova e o ajuste é feito pela diferença
+  registrarContagem: async (codigo, contado) => {
+    const it = window._itens.find(i => i.codigo === codigo); if (!it) throw new Error('ITEM_NAO_ENCONTRADO');
+    const pend = window._contagens.find(c => c.itemId === codigo);
+    const dados = { itemId: codigo, descricao: it.descricao, unidade: it.unidade, endereco: it.endereco || '', contado: Number(contado), saldoSistema: it.saldo, por: quem(), em: new Date().toISOString() };
+    if (pend) await setDoc(doc(db, 'alm_contagens', pend.id), dados); else await addDoc(contagensCol, dados);
+  },
+  aprovarContagem: async (c) => {
+    const it = window._itens.find(i => i.codigo === c.itemId);
+    if (it) {
+      const dif = Math.round((c.contado - c.saldoSistema) * 1000) / 1000;
+      if (dif !== 0) await EST.movimentar(c.itemId, 'ajuste', Math.max(0, Math.round((it.saldo + dif) * 1000) / 1000), { motivo: 'INVENTÁRIO', obs: 'CONTADO ' + c.contado + ' POR ' + c.por + ' (SISTEMA TINHA ' + c.saldoSistema + ')' });
+      await updateDoc(doc(db, 'alm_itens', c.itemId), { conferidoEm: new Date().toISOString(), conferidoPor: c.por });
+    }
+    await deleteDoc(doc(db, 'alm_contagens', c.id));
+  },
+  descartarContagem: async (c) => { await deleteDoc(doc(db, 'alm_contagens', c.id)); },
 
   // Cria item com código automático (CAT-0000) e registra a contagem inicial
   criarItem: async (dados, responsavel) => {
@@ -339,6 +359,10 @@ function startEstoqueListeners() {
     window._demandas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     if (typeof renderEstoque === 'function') renderEstoque();
   });
+  onSnapshot(contagensCol, snap => {
+    window._contagens = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (typeof renderEstoque === 'function') renderEstoque();
+  }, () => {});
 }
 
 // ── Listeners em tempo real ──
@@ -876,6 +900,7 @@ window.showLoadingOverlay = showLoadingOverlay;
     <nav class="sb-nav">
       <div class="sb-item" data-nav="inicio" data-perm="almoxarifado" onclick="nav('inicio')"><span class="sb-ico">🏠</span>Início</div>
       <div class="sb-item" data-nav="painel" data-perm="admin projetista" onclick="nav('painel')"><span class="sb-ico">📊</span>Painel</div>
+      <div class="sb-item" data-nav="contagem" data-perm="admin" onclick="nav('contagem')"><span class="sb-ico">🔢</span>Conferir estoque<span class="sb-badge" id="bdgCont" style="display:none"></span></div>
       <div class="sb-item" data-nav="insumos" onclick="nav('insumos');setEFilterKey('all')"><span class="sb-ico">📦</span>Estoque<span class="sb-caret" id="sbCaret" onclick="event.stopPropagation();toggleCats()">▸</span></div>
       <div class="sb-subitems" id="sbCats">
         <div class="sb-subitem" data-ef="FER" onclick="nav('insumos');setEFilterKey('FER')"><b>FER</b>Ferragens</div>
@@ -964,6 +989,7 @@ window.showLoadingOverlay = showLoadingOverlay;
       <button class="ini-bt" style="background:var(--green)" onclick="iniSetModo('entrada')"><span class="ic">📥</span>RECEBER MATERIAL</button>
       <button class="ini-bt" style="background:var(--red)" onclick="iniSetModo('saida')"><span class="ic">📤</span>SAÍDA AVULSA</button>
     </div>
+    <button class="ini-bt ini-ft" style="background:#4b5563;margin-bottom:14px" onclick="nav('contagem')"><span class="ic" style="font-size:34px">🔢</span>CONFERIR ESTOQUE</button>
     <button class="ini-bt ini-ft" onclick="nav('ferramentas')"><span class="ic" style="font-size:34px">🔧</span>FERRAMENTAS: EMPRESTAR / DEVOLVER<span id="iniTools" style="font-weight:600;opacity:.85"></span></button>
     <div class="ini-tt">PARA SEPARAR</div>
     <div id="iniSep"></div>
@@ -971,6 +997,12 @@ window.showLoadingOverlay = showLoadingOverlay;
     <div id="iniFeitas"></div>
     <div class="ini-tt">📤 SAÍDAS AVULSAS RECENTES</div>
     <div id="iniAvulsas"></div>
+  </div>
+
+  <div class="page" id="page-contagem">
+    <div class="card" style="font-size:16px;font-weight:600">🔢 <b>Conferir estoque.</b> Vá na prateleira, <b>conte a quantidade real</b> (uso + reserva) e digite. O sistema não mostra o saldo para não influenciar a contagem. As diferenças vão para o responsável aprovar.</div>
+    <div class="mv-tabs" id="ctTabs" style="margin-top:14px"></div>
+    <div id="ctLista"></div>
   </div>
 
   <div class="page" id="page-painel">
@@ -3156,12 +3188,12 @@ function exportMovsCSV() {
 }
 
 // ══ LAYOUT COMPUTADOR: navegação, painel, separação, compras ══════
-const TITULOS = { inicio:'Início', painel:'Painel', insumos:'Estoque', separacao:'Separação', compras:'Compras', obras:'Obras', movs:'Movimentações', ferramentas:'Ferramentas', admin:'Cadastros e ajustes' };
+const TITULOS = { contagem:'Conferir estoque', inicio:'Início', painel:'Painel', insumos:'Estoque', separacao:'Separação', compras:'Compras', obras:'Obras', movs:'Movimentações', ferramentas:'Ferramentas', admin:'Cadastros e ajustes' };
 let paginaAtual = 'painel';
 let sepObraAberta = null;
 
 function nav(p) {
-  const precisa = { compras: 'compras', admin: 'admin', separacao: 'separar', ferramentas: 'ferramentas' }[p];
+  const precisa = { compras: 'compras', admin: 'admin', separacao: 'separar', ferramentas: 'ferramentas', contagem: 'movimentar' }[p];
   if (precisa && !pode(precisa)) { showToast('🔒 Seu perfil não tem acesso a esta tela'); return; }
   toggleCats(p === 'insumos');
   paginaAtual = p;
@@ -3262,6 +3294,72 @@ function listaCompras() {
     const sugerido = precisa ? Math.max(Math.ceil(alvo - proj), Math.ceil(-proj), 0) : 0;
     return { ...i, reservado, pedidoQtd: pedido, proj, sugerido, precisa };
   }).filter(i => i.precisa && i.sugerido > 0).sort((a, b) => a.proj - b.proj);
+}
+// ── Contagem (inventário às cegas) e aprovação das diferenças
+let ctEst = null;
+const diasDesde = iso => iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 86400000) : null;
+function setCtEst(e) { ctEst = e; renderContagem(); }
+function renderContagem() {
+  const el = document.getElementById('ctLista'); if (!el) return;
+  const itens = EST.itens().filter(i => i.ativo !== false);
+  const grupoDe = i => { const p = parseEnd(i.endereco); return p ? p.est : 'SEM'; };
+  const grupos = [...new Set(itens.map(grupoDe))].sort((a, b) => a === 'SEM' ? 1 : b === 'SEM' ? -1 : a.localeCompare(b));
+  if (!grupos.length) { document.getElementById('ctTabs').innerHTML = ''; el.innerHTML = '<div class="card">Nenhum item cadastrado.</div>'; return; }
+  if (!ctEst || !grupos.includes(ctEst)) ctEst = grupos[0];
+  const pend = {}; EST.contagens().forEach(c => pend[c.itemId] = c);
+  document.getElementById('ctTabs').innerHTML = grupos.map(g => { const L = itens.filter(i => grupoDe(i) === g), f = L.filter(i => pend[i.codigo] || diasDesde(i.conferidoEm) === 0).length;
+    return `<button class="${g === ctEst ? 'on' : ''}" onclick="setCtEst('${g}')">${g === 'SEM' ? 'Sem endereço' : 'Estante ' + g}<small>${f}/${L.length}</small></button>`; }).join('');
+  const L = itens.filter(i => grupoDe(i) === ctEst).sort((a, b) => (a.endereco || '').localeCompare(b.endereco || ''));
+  // Guarda o que está digitado e ainda não foi salvo (a tela se atualiza sozinha)
+  const digitado = {}; el.querySelectorAll('input[id^="ct_"]').forEach(x => { const c = pend[x.id.slice(3)]; if (x.value !== '' && (!c || String(c.contado) !== x.value)) digitado[x.id] = x.value; });
+  const foco = document.activeElement && document.activeElement.id && document.activeElement.id.startsWith('ct_') ? document.activeElement.id : null;
+  el.innerHTML = L.map(i => { const c = pend[i.codigo], d = diasDesde(i.conferidoEm);
+    return `<div class="sc ${c ? 'ok' : ''}" style="flex-wrap:wrap">
+      <div class="sc-end">${i.endereco ? etq(i.endereco, 'g') : '<span style="font-size:18px">sem endereço</span>'}${(i.reservas || []).length ? `<small>📦 ${esc(txtReserva(i.reservas))}</small>` : ''}</div>
+      <div class="sc-desc">${esc(i.descricao)}<small>${c ? '✅ Contado: <b>' + fq(c.contado) + ' ' + esc(i.unidade) + '</b> por ' + esc(c.por) + ' · aguardando aprovação' : d === null ? 'Nunca conferido' : 'Última conferência há ' + d + (d === 1 ? ' dia' : ' dias')}</small></div>
+      <div class="sc-qtd" style="min-width:170px"><span>CONTEI</span><input type="number" min="0" step="any" id="ct_${esc(i.codigo)}" value="${c ? c.contado : ''}" style="width:130px;font-size:26px;font-weight:900;text-align:center;padding:8px;border:2px solid #444;border-radius:10px" onkeydown="if(event.key==='Enter')salvarContagem('${esc(i.codigo)}')"> <b style="font-size:16px">${esc(i.unidade)}</b></div>
+      <button class="sc-bt" onclick="salvarContagem('${esc(i.codigo)}')">${c ? 'CORRIGIR' : 'SALVAR'}</button></div>`; }).join('');
+  Object.entries(digitado).forEach(([id, v]) => { const x = document.getElementById(id); if (x) x.value = v; });
+  if (foco && document.getElementById(foco)) document.getElementById(foco).focus();
+  if (!document.getElementById('ctStyle')) document.head.insertAdjacentHTML('beforeend', `<style id="ctStyle">
+    .sc-grp{font-size:17px;font-weight:800;letter-spacing:.04em;margin:22px 0 8px}
+    .sc{display:flex;align-items:center;gap:18px;background:var(--surface);border:2px solid var(--border);border-radius:14px;padding:16px 18px;margin-bottom:10px}
+    .sc.ok{background:#e3f6ea;border-color:var(--green)}
+    .sc-end{min-width:210px;font-size:24px;font-weight:800;white-space:nowrap}.sc-end small,.sc-desc small{display:block;font-size:14px;font-weight:700;color:var(--muted);margin-top:4px;white-space:normal}
+    .sc-desc{flex:1;font-size:19px;font-weight:700;line-height:1.25}
+    .sc-qtd{text-align:center;min-width:130px;font-size:17px;font-weight:700}.sc-qtd span{display:block;font-size:13px;letter-spacing:.08em;color:var(--muted)}
+    .sc-bt{min-width:150px;padding:20px 12px;border-radius:12px;border:2px solid var(--green);background:#fff;color:var(--green);font:inherit;font-size:20px;font-weight:900;cursor:pointer}
+    .sc.ok .sc-bt{background:var(--green);color:#fff}</style>`);
+}
+async function salvarContagem(cod) {
+  const v = document.getElementById('ct_' + cod).value;
+  if (v === '' || isNaN(parseFloat(v)) || parseFloat(v) < 0) { showToast('⚠️ Digite a quantidade que você contou'); return; }
+  try { await EST.registrarContagem(cod, parseFloat(v)); showToast('✅ Contagem salva'); }
+  catch (e) { showToast('❌ Não salvou: ' + (e.code === 'permission-denied' ? 'sem permissão' : e.message)); }
+}
+function htmlContagensPainel() {
+  const L = EST.contagens(); if (!L.length) return '';
+  const linha = c => { const dif = Math.round((c.contado - c.saldoSistema) * 1000) / 1000;
+    return `<div class="mv-res"><div class="d"><b>${esc(c.descricao)}</b> ${c.endereco ? etq(c.endereco, 'p') : ''}<small>Contado por ${esc(c.por)} em ${fmtData(c.em)} · sistema tinha ${fq(c.saldoSistema)} · contou <b>${fq(c.contado)}</b> ${esc(c.unidade)}</small></div>
+      <div style="min-width:110px;text-align:right;font-size:18px;font-weight:900;color:${dif === 0 ? 'var(--green)' : 'var(--red)'}">${dif === 0 ? '✅ bate' : (dif > 0 ? '+' : '') + fq(dif)}</div>
+      <button class="btn-sm" onclick="aprovarContagem('${esc(c.id)}')">✓ Aprovar</button><button class="btn-sm del" onclick="recontar('${esc(c.id)}')">Recontar</button></div>`; };
+  const difs = L.filter(c => c.contado !== c.saldoSistema).length;
+  return `<div class="card" style="margin-bottom:18px;border:2px solid #4b5563"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px"><div style="font-size:16px;font-weight:900;flex:1">🔢 CONFERÊNCIAS DE ESTOQUE PARA APROVAR (${L.length})${difs ? ' · <span style="color:var(--red)">' + difs + ' com diferença</span>' : ''}</div>
+    ${L.length - difs ? `<button class="btn-sm" onclick="aprovarSemDif()">✓ Aprovar as ${L.length - difs} que batem</button>` : ''}</div>
+    ${[...L].sort((a, b) => Math.abs(b.contado - b.saldoSistema) - Math.abs(a.contado - a.saldoSistema)).map(linha).join('')}</div>`;
+}
+function aprovarContagem(id) {
+  requireAdmin(() => { const c = EST.contagens().find(x => x.id === id); if (!c) return; const dif = Math.round((c.contado - c.saldoSistema) * 1000) / 1000;
+    showConfirm('🔢', 'Aprovar contagem de ' + c.descricao + '?', dif === 0 ? 'A contagem bate com o sistema. O item fica marcado como conferido.' : 'O saldo será ajustado em ' + (dif > 0 ? '+' : '') + fq(dif) + ' ' + c.unidade + ' (motivo INVENTÁRIO). Fica registrado no histórico.',
+      async () => { try { await EST.aprovarContagem(c); showToast('✅ Contagem aprovada'); } catch (e) { showToast('❌ ' + e.message); } }); });
+}
+function aprovarSemDif() {
+  requireAdmin(() => { const L = EST.contagens().filter(c => c.contado === c.saldoSistema);
+    showConfirm('🔢', 'Aprovar ' + L.length + ' contagens que batem?', 'Os itens ficam marcados como conferidos. Nenhum saldo muda.', async () => { for (const c of L) await EST.aprovarContagem(c); showToast('✅ ' + L.length + ' contagens aprovadas'); }); });
+}
+function recontar(id) {
+  requireAdmin(() => { const c = EST.contagens().find(x => x.id === id); if (!c) return;
+    showConfirm('🔁', 'Pedir recontagem de ' + c.descricao + '?', 'A contagem é descartada e o item volta para a lista do almoxarife como não contado.', async () => { await EST.descartarContagem(c); showToast('Item volta para recontagem'); }); });
 }
 // ── Mudanças de lugar: o admin mudou o endereço; o almoxarife muda a caixa e confirma
 const mudancasPendentes = () => EST.itens().filter(i => i.ativo !== false && i.mudancaPendente).sort((a, b) => (a.mudancaPendente.em || '').localeCompare(b.mudancaPendente.em || ''));
@@ -3401,7 +3499,7 @@ function situacao(i, reservado) {
 
 // ── Render geral
 function renderEstoque() {
-  renderEstoqueGrid(); renderPainel(); renderInicio(); renderMapaVisual(); renderSeparacao(); renderCompras(); renderAdminObras(); renderMovs(); atualizarBadges();
+  renderEstoqueGrid(); renderPainel(); renderInicio(); renderMapaVisual(); renderContagem(); renderSeparacao(); renderCompras(); renderAdminObras(); renderMovs(); atualizarBadges();
   if (paginaAtual === 'admin') renderAdminItens();
   if (impState && document.getElementById('importOverlay').classList.contains('open')) renderImportacao();
   renderImportacoesPendentes();
@@ -3473,7 +3571,8 @@ function renderInicio() {
     return `<div class="ini-sep" onclick="nav('separacao');abrirSeparacao('${esc(d.id)}')"><div class="n">${esc(o.nome)}<small>${n} ${n === 1 ? 'item' : 'itens'} para separar${d.status === 'parcial' ? ' · já começou' : ''}</small></div><div class="go">SEPARAR ›</div></div>`; }).join('');
 }
 function renderPainel() {
-  const pf = document.getElementById('pnFaltas'); if (pf) pf.innerHTML = htmlFaltas(false) + htmlMudancas(false) + htmlEncomendasPainel();
+  const pf = document.getElementById('pnFaltas'); if (pf) pf.innerHTML = htmlContagensPainel() + htmlFaltas(false) + htmlMudancas(false) + htmlEncomendasPainel();
+  const bc = document.getElementById('bdgCont'); if (bc) { const n = EST.contagens().length; bc.style.display = n && pode('admin') ? 'inline-block' : 'none'; bc.textContent = n; }
   const el = document.getElementById('kpis'); if (!el) return;
   const itens = EST.itens().filter(i => i.ativo !== false);
   const comp = listaCompras();
